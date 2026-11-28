@@ -277,7 +277,13 @@ fi
   fi
   cat "$out/order.result" "$out/trade.result"
   if [[ -n "$md" ]]; then cat "$out/md.result"; fi
-  if [[ -n "$projection" ]]; then cat "$out/projection/projection.env"; fi
+  if [[ -n "$projection" ]]; then
+    cat "$out/projection/projection.env"
+    if LC_ALL=C rg -aFq 'order.cluster.idempotency.publishExpiry' "$out/order/target/classes/com/app/dc/service/state/OrderStateJournal.class" &&
+       LC_ALL=C rg -aFq 'STATE_EXPIRE_CLIENT_IDS' "$out/projection/image/classes/com/app/dc/projection/OrderProjectionService.class"; then
+      printf 'order_client_id_retention=true\n'
+    fi
+  fi
 } > "$out/images.env"
 # Keep the already-qualified Gateway code; only align its exact dependencies.
 # Never compile unrelated uncommitted proxy work from the Gateway checkout.

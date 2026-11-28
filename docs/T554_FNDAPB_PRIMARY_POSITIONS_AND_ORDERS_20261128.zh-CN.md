@@ -73,3 +73,24 @@ Common 候选 `f4f0739` 通过独立 Demo 的双向强杀、回归和第三次�
 在同一 Order 镜像的独立 JVM 中，20 万条模拟已结束请求占用约 158 MiB 堆，样本 JSON 平均约 359 字节/条。新盘设置每个 Order 进程 2 GiB 堆、2.75 GiB 容器和 150 万条准入上限。此值按样本估算，全天容量仍需实测。每个租户沿用 20 档买盘和 20 档卖盘，用已到账模拟资金中的 4,000 铺盘。浏览器将按每笔 0.01 验证开多、平多、开空、平空，核对成交对手、手续费和持仓。
 
 原 MySQL 没有复制从库，已清理七个关闭的二进制日志，共 6,447,527,572 字节。新模拟盘的 MySQL 二进制日志保留六小时。Common WAL 和两侧物理提交凭据走各自的恢复与归档流程。
+
+## 全新恢复及公网验收结果
+
+北京时间 11 月 29 日，原 Mac 已切换到 `mac-demo-20261129-005941`。新旧十个租户的代码无重叠；已核对新库的 Robot、做市开户、委托、持仓、成交及账户余额表，旧租户行数均为零。
+
+| 验收项 | 实测结果 |
+|---|---|
+| 十租户交易 | 每个租户使用独立体验账户，依次市价开多 0.01、平多 0.01、开空 0.01、平空 0.01。40 张委托全部足额成交，合计 276 笔客户侧成交明细，均与真实模拟做市账户的对手方记录匹配。十个体验账户最后都已平仓，冻结资金与已用保证金归零。 |
+| 页面与账本 | 开平后的持仓和历史成交在页面自动更新。已按成交核对手续费和已实现盈亏流水；十个账户各模拟出金 1，同一请求重复提交后只扣一次。由主站进入 C1OQ49 的交易页，BTCUSDT 五分钟 K 线正常加载，浏览器未捕获页面异常。 |
+| 公网全撤 | QTMEVD 上两张独立的活动限价单，经一次“全部撤单”均进入最终已撤状态，页面清空、资金解冻。另验证了单撤及八组条件委托的挂入和撤销。 |
+| 报价 | 十个 Robot 各有独立的已入金做市及点价账户。验收时十个 Robot 均为 RUNNING，每户 40 个报价；十个租户均有最近一分钟的真实模拟成交。 |
+| 现场集群 | Order 和 Trade 各有 256 个严格双副本 READY 分区，A、B 各主责 128 个，四个业务进程和两个见证均无重启及 OOM。对运行时磁盘取只读样本，两套服务各有 9 个非空分区。对每个非空分区独立验证双签提交水位及两份 WAL 的相同前缀，其余 247 个分区两侧业务 WAL 均为空。 |
+| 故障演练 | 同一 Common JAR 已通过返回节点只读等待、两个分区恢复交叠、双向强杀和第三次强杀。双向接管分别为 148.654 秒、169.839 秒，回归分别为 375.677 秒、380.731 秒，256 对 WAL 与镜像一致。测试还覆盖检查点回收及归档进程强杀后重开。 |
+
+停用的上一代模拟盘已清理，共移除 42 个停止容器、9 个专属数据卷，以及该代数据库、业务数据、日志和租户开户凭据。Mac 可用空间由 17.2 GiB 增至 48.1 GiB，Colima 内可用 75.2 GiB。清理结束后的首次采样未满足十租户同时活跃条件；随后十个 Robot 自动恢复为正常报价，无人工重启。
+
+早期模拟盘中，三张最大的 SQL 投影表合计约 6.6 GiB。MySQL 二进制日志的保留时长与业务历史表的容量分别核算。新盘尚未完成连续 24 小时容量验证。原生改单的跨服务恢复，以及严格和异步模式持续 1,000 笔/秒、端到端 P99 ≤ 20 毫秒，均未计入本次通过项。
+
+### 新租户入口
+
+[C1OQ49](https://trade.opentradingcore.com/#/trade?location=C1OQ49) · [MBHKRP](https://trade.opentradingcore.com/#/trade?location=MBHKRP) · [QTMEVD](https://trade.opentradingcore.com/#/trade?location=QTMEVD) · [VGCCL4](https://trade.opentradingcore.com/#/trade?location=VGCCL4) · [EDB9RY](https://trade.opentradingcore.com/#/trade?location=EDB9RY) · [JELBYD](https://trade.opentradingcore.com/#/trade?location=JELBYD) · [WSJUL6](https://trade.opentradingcore.com/#/trade?location=WSJUL6) · [ULLSOQ](https://trade.opentradingcore.com/#/trade?location=ULLSOQ) · [LCCT7E](https://trade.opentradingcore.com/#/trade?location=LCCT7E) · [DCPMM2](https://trade.opentradingcore.com/#/trade?location=DCPMM2)

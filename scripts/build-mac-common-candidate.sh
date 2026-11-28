@@ -49,6 +49,8 @@ printf '%s\n' "$revision" > "$out/commit.sha"
 printf '%s\n' "$sha" > "$out/jar.sha"
 printf 'Common candidate %s\nSHA256 %s\n' "$out" "$sha"
 if [[ -n "$results" ]]; then
+  # Fresh Mac installations also verify a read-only rejoin interrupted by another loss.
+  MAC_DEMO_REQUIRE_INTERRUPTED_RETURN="${MAC_DEMO_REQUIRE_INTERRUPTED_RETURN:-true}" \
   MAC_DEMO_COMMON_P0_FIXTURE_REVISION="${MAC_DEMO_COMMON_P0_FIXTURE_REVISION:-$revision}" \
     bash "$repo/scripts/verify-mac-common-failover.sh" "$out" "$sha" "$results"
 fi
