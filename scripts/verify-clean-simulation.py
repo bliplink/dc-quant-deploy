@@ -108,7 +108,7 @@ def environment(out, include_apps=True):
             probe = " && ".join("(: > /dev/tcp/127.0.0.1/" + port + ")" for port in ports.values())
             services[service]["healthcheck"] = {
                 "test": ["CMD", "bash", "-ec", probe], "interval": "15s", "timeout": "3s",
-                "start_period": "30s", "retries": 3,
+                "start_period": "150s" if service == "loginsvr" else "30s", "retries": 3,
             }
         path = "/usr/share/nginx/html/assets/js/config.js"
         original = call("docker", "run", "--rm", "--network", "none", "--entrypoint", "cat",
@@ -229,7 +229,7 @@ def install(out, control_only):
               "ON DUPLICATE KEY UPDATE password=VALUES(password),enable='1',update_time=NOW(3);")
     call(sys.executable, str(ROOT / "scripts/provision-robot-service-user.py"),
          "--env-file", str(out / "demo.env"), "--mysql-container", "dc-saas-mysql")
-    call(*compose, "up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "120", "loginsvr")
+    call(*compose, "up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "240", "loginsvr")
     run_core(out, compose, refs, roots, control, namespace, tool)
     call(*compose, "up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "300", *APPS)
     for marker in ("Started ProjectionSvr", "CERTIFIED_TRADE_FINANCIAL_READMODEL_STARTED",
