@@ -162,8 +162,11 @@ jobs:
         id: install
         run: |
           digest="$(sha256sum "$RUNNER_TEMP/simulation-images.json" | cut -d' ' -f1)"
-          "$RUNNER_TEMP/simulation-release/install.sh" "$digest" "$RUNNER_TEMP/t554-install"
-          "$RUNNER_TEMP/simulation-release/install.sh" "$digest" "$RUNNER_TEMP/t554-install"
+          runfile="$RUNNER_TEMP/OpenTradingCore-install.run"
+          tar -C "$RUNNER_TEMP" -cf - simulation-release | bash scripts/build-simulation-runfile.sh "$digest" > "$runfile"
+          bash "$runfile" "$RUNNER_TEMP/t554-install"
+          bash "$runfile" "$RUNNER_TEMP/t554-install"
+          rm -- "$runfile"
       - name: Verify ten funded tenants through the trading page
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts playwright@1.58.2
@@ -252,9 +255,11 @@ jobs:
           done
           output="$RUNNER_TEMP/accepted-installer"
           mkdir "$output"
-          tar -C "$RUNNER_TEMP" -cf - simulation-release | age -R config/public-simulation-candidate-recipient.pub -o "$output/simulation-release.tar.age"
+          digest="$(sha256sum "$RUNNER_TEMP/simulation-images.json" | cut -d' ' -f1)"
+          tar -C "$RUNNER_TEMP" -cf - simulation-release | bash scripts/build-simulation-runfile.sh "$digest" |
+            age -R config/public-simulation-candidate-recipient.pub -o "$output/OpenTradingCore-install.run.age"
           cp "$RUNNER_TEMP/simulation-release/simulation-images.json" "$output/"
-          (cd "$output" && sha256sum simulation-release.tar.age simulation-images.json > SHA256SUMS)
+          (cd "$output" && sha256sum OpenTradingCore-install.run.age simulation-images.json > SHA256SUMS)
           cat "$output/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
