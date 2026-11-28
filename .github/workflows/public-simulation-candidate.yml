@@ -5,6 +5,10 @@ on:
     branches: [release/public-simulation-20261126]
   workflow_dispatch:
     inputs:
+      repack_run:
+        description: Repackage a previously accepted release as a single executable installer
+        type: string
+        required: false
       candidate_run:
         description: Optional prior candidate run for installer-only diagnostics
         required: false
@@ -15,7 +19,7 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name != 'workflow_dispatch' || inputs.candidate_run == ''
+    if: ${{ !inputs.repack_run && (github.event_name != 'workflow_dispatch' || inputs.candidate_run == '') }}
     name: Candidate ${{ matrix.component }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -107,6 +111,7 @@ jobs:
           compression-level: 0
 
   clean-control:
+    if: ${{ !inputs.repack_run }}
     name: Fresh infrastructure and control isolation (${{ matrix.runner }})
     strategy:
       fail-fast: false
@@ -134,7 +139,7 @@ jobs:
           - {runner: ubuntu-24.04-arm, arch: arm64, name: Clean Linux ARM64 installation}
     needs: [build, clean-control]
     if: >-
-      always() && !cancelled() && needs.clean-control.result == 'success' &&
+      always() && !cancelled() && !inputs.repack_run && needs.clean-control.result == 'success' &&
       (needs.build.result == 'success' ||
       (needs.build.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.candidate_run != ''))
     runs-on: ${{ matrix.runner }}
@@ -264,6 +269,74 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: accepted-installer-${{ github.sha }}
+          path: ${{ runner.temp }}/accepted-installer/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+
+  repack-accepted-installer:
+    name: Repackage the exact accepted release as one file
+    if: github.event_name == 'workflow_dispatch' && inputs.repack_run != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Locate the fully accepted source run
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.repack_run }}
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          revision="$(gh run view "$SOURCE_RUN" --json headSha,headBranch,event,conclusion,workflowName,jobs --jq '
+            select(.headBranch == "release/public-simulation-20261126" and .event == "push"
+              and .conclusion == "success" and .workflowName == "Public simulation candidate images"
+              and any(.jobs[]; .name == "Package accepted one-command installer" and .conclusion == "success")
+              and any(.jobs[]; .name == "Clean Linux installation" and .conclusion == "success")
+              and any(.jobs[]; .name == "Clean Linux ARM64 installation" and .conclusion == "success")) | .headSha')"
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.revision }}
+          path: accepted-deployment
+          persist-credentials: false
+      - name: Install delivery encryption tool
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y --no-install-recommends age
+      - name: Reassemble the approved installer and both architecture manifests
+        working-directory: accepted-deployment
+        env:
+          SIMULATION_ACCEPTANCE_AGE_KEY: ${{ secrets.SIMULATION_ACCEPTANCE_AGE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ inputs.repack_run }}
+          ACCEPTED_REVISION: ${{ steps.source.outputs.revision }}
+        run: |
+          GITHUB_SHA="$ACCEPTED_REVISION" GITHUB_WORKSPACE="$PWD" bash scripts/load-clean-simulation-candidates.sh
+          for arch in amd64 arm64; do
+            gh run download "$CANDIDATE_RUN_ID" --name "accepted-linux-$arch-images-$ACCEPTED_REVISION" --dir "$RUNNER_TEMP/accepted-$arch"
+            cmp "$RUNNER_TEMP/accepted-$arch/simulation-images.json" "$RUNNER_TEMP/simulation-images.json"
+          done
+      - name: Seal the exact released images as one executable file
+        run: |
+          umask 077
+          output="$RUNNER_TEMP/accepted-installer"
+          mkdir "$output"
+          digest="$(sha256sum "$RUNNER_TEMP/simulation-images.json" | cut -d' ' -f1)"
+          tar -C "$RUNNER_TEMP" -cf - simulation-release | bash scripts/build-simulation-runfile.sh "$digest" |
+            age -R config/public-simulation-candidate-recipient.pub -o "$output/OpenTradingCore-install.run.age"
+          cp "$RUNNER_TEMP/simulation-images.json" "$output/"
+          (cd "$output" && sha256sum OpenTradingCore-install.run.age simulation-images.json > SHA256SUMS)
+          cat "$output/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: accepted-runfile-${{ steps.source.outputs.revision }}
           path: ${{ runner.temp }}/accepted-installer/
           compression-level: 0
           if-no-files-found: error
