@@ -99,7 +99,7 @@ PYBUILD
   cmp "${shared[0]}" "${packaged_shared[0]}"
   pin="$(git -C "$root" rev-parse "HEAD:sources/$module")"
   archive="$work/$module.oci.tar"
-  docker buildx build --platform linux/amd64,linux/arm64 --build-arg "SERVICE_REVISION=$pin" \
+  docker buildx build --pull --platform linux/amd64,linux/arm64 --build-arg "SERVICE_REVISION=$pin" \
     --build-arg "COMMON_REVISION=$common_ref" --build-arg "COMMON_JAR_SHA256=$common_sha" \
     --build-arg "COMMON_GAV=io.github.bliplink:$(basename "${common[0]}" .jar | sed 's/^com.app.common-/com.app.common:/')" \
     --label "org.opencontainers.image.revision=$pin" --label "dc.common.jar.sha256=$common_sha" --label "dc.common.p0.sha256=$common_sha" \

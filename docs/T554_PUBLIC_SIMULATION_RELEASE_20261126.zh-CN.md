@@ -152,13 +152,20 @@ python3 scripts/install-public-simulation.py \
 
 复盘一次市价开空拒单时，买一为下单人自己的未成交限价买单，下一档才是其他账户的买单。旧版对自成交保护和空盘口都返回相同的流动性错误。候选 Order 对自成交返回 97 与 SELF_TRADE_PREVENTION，空盘口继续返回 99 与 MARKET_ORDER_NO_EXECUTABLE_LIQUIDITY。回归覆盖本人的买一、其他用户的买二、不同结算域及真正的空盘口。双架构发布验收已增加开仓可见、刷新后恢复，以及每笔费用和非零已实现盈亏与资金流水的核对。
 
-### 从 GitHub Actions 获取整套安装包
+### 从 GitHub Actions 获取单文件安装器
 
-正式推送的 x86_64、ARM64 空盘安装与交易验收均通过后，工作流的最后一项作业核对两台主机的镜像清单，生成一个 `accepted-installer-<部署提交>` 制品，保留三天。交付人下载并解压该制品，核对任务摘要和 `SHA256SUMS`，在持有发布密钥的交付机执行以下命令。目标服务器只接收解包得到的 `simulation-release` 目录。
+推送发布分支会从该提交锁定的各服务源码编译 16 个应用镜像，覆盖 Linux x86_64 和 ARM64。后端包括网关、登录、管理、开户、Order、Trade、行情、价格源、清算、Robot 和投影，前端包括主站、交易端、租户端、平台端和 API 文档。MySQL、ClickHouse 和 ZooKeeper 使用上游基础设施镜像。两台空白 Linux 主机安装和交易验收均通过后，工作流核对两份镜像清单，生成加密的 `accepted-installer-<部署提交>` 制品。交付人在持有发布密钥的机器解压 GitHub 制品，核对 `SHA256SUMS` 后解密。
 
 ```sh
-age -d -i "$OWNER_IDENTITY" -o simulation-release.tar simulation-release.tar.age
-tar -xf simulation-release.tar
+age -d -i "$OWNER_IDENTITY" -o OpenTradingCore-install.run OpenTradingCore-install.run.age
 ```
 
-在新服务器的交付目录执行 `./install.sh <清单SHA256>`，参数取任务摘要中 `simulation-images.json` 对应的值。首次安装需要空 Docker 引擎及前文列出的依赖。
+交付人也可以执行 `bash scripts/export-latest-simulation-runfile.sh "$OWNER_IDENTITY" OpenTradingCore-install.run`，脚本会选择最新双架构验收成功、制品仍有效的提交，校验后生成单个安装文件。
+
+把解密后的单个安装文件传到新 Ubuntu 24.04 服务器，在文件所在目录执行一条命令。安装会自动补齐 Docker、Compose 和其他依赖，导入该提交通过验收的镜像，建立 Order/Trade A/B，并开通十个有资金的模拟租户。机器需能联网获取 Ubuntu 包和基础镜像。首次安装使用空 Docker 引擎。主站端口为 18094，交易页端口为 18088。
+
+```sh
+sudo bash OpenTradingCore-install.run
+```
+
+默认状态目录为 `/var/lib/opentradingcore/simulation`，解包的固定版部署文件保存在相邻的 `simulation.releases`。再次运行同一文件会核验原实例和十个做市账户。更新版本应先另行验收升级或数据迁移。目标机只收到安装文件。

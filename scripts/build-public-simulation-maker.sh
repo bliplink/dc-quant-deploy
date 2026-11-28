@@ -29,7 +29,7 @@ labels=(--label "dc.simulation.shared-revision=$shared_ref")
 case "$component" in
   robot|admin-bootstrap) labels+=(--label dc.simulation.funded-maker=1) ;;
 esac
-docker buildx build --platform linux/amd64,linux/arm64 --label "org.opencontainers.image.revision=$pin" \
+docker buildx build --pull --platform linux/amd64,linux/arm64 --label "org.opencontainers.image.revision=$pin" \
     "${labels[@]}" \
     --tag "otc-simulation/$component:$pin" --output "type=oci,dest=$archive" "$work/service"
 python3 "$root/scripts/verify-simulation-oci.py" "$archive" "$pin"

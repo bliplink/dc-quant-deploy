@@ -53,7 +53,7 @@ for service in "$@"; do
       file="$work/source/docs/public-api/Dockerfile"
       extra=(--build-arg PYTHON_IMAGE=python:3.12-slim)
     fi
-    docker buildx build --platform linux/amd64,linux/arm64 \
+    docker buildx build --pull --platform linux/amd64,linux/arm64 \
       --label "org.opencontainers.image.revision=$pin" \
       --tag "otc-simulation/$service:$pin" \
       ${extra[@]+"${extra[@]}"} --output "type=oci,dest=$work/image.tar" -f "$file" "$context"
