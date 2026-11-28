@@ -62,7 +62,8 @@ if [[ ! -e "$release" ]]; then
     trap 'rm -rf -- "$temporary"' EXIT
     archive_start="$(awk '/^__OPENTRADINGCORE_RELEASE_ARCHIVE__$/ {print NR+1; exit}' "$0")"
     [[ "$archive_start" =~ ^[1-9][0-9]*$ ]]
-    tail -n +"$archive_start" "$0" | tar -xf - -C "$temporary"
+    # Database and web images read tracked files under their own container UIDs.
+    tail -n +"$archive_start" "$0" | tar --no-same-owner -xpf - -C "$temporary"
     (cd "$temporary/simulation-release" && printf '%s  simulation-images.json\n' "$digest" | sha256sum -c -)
     mv -- "$temporary/simulation-release" "$release"
     rmdir -- "$temporary"
