@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const {chromium} = require(process.env.PLAYWRIGHT_ROOT || 'playwright');
 const {newPage, place, observeTrade, acknowledged, funding, cleanResting, dormantOrder} = require('./public-simulation-browser.cjs');
 const tenant = process.env.DEMO_LOCATION;
+const quantity = process.env.SIMULATION_TEST_QUANTITY || '0.001';
+if (!['0.001', '0.01'].includes(quantity)) throw Error('Unsupported simulation test quantity');
 const directory = process.env.AUDIT_DIR;
 const origin = new URL(process.env.SIMULATION_ORIGIN || 'https://trade.opentradingcore.com');
 const generation = process.env.SIMULATION_GENERATION;
@@ -44,7 +46,7 @@ async function pairProof(customer,clientOrderId,side,reduce) {
         AND m.last_qty=t.last_qty AND m.last_px=t.last_px AND m.side<>t.side
         AND m.exec_type='Trade' AND m.maker=1 AND m.user_id='${maker}'
     WHERE o.location='${tenant}' AND o.user_id='${customer}' AND o.clord_id='${clientOrderId}'
-        AND o.reduce_only=${reduce?1:0} AND o.ord_status='Filled' AND o.cum_qty=0.001 AND o.security_id='BTCUSDT'
+        AND o.reduce_only=${reduce?1:0} AND o.ord_status='Filled' AND o.cum_qty=${quantity} AND o.security_id='BTCUSDT'
         AND t.exec_type='Trade' AND t.side='${side}' AND t.maker=0
         AND t.exec_id=CONCAT('E',LEFT(SHA2(${base}'taker'),256),30))
         AND m.exec_id=CONCAT('E',LEFT(SHA2(${base}'maker'),256),30))`, text => {
@@ -52,13 +54,13 @@ async function pairProof(customer,clientOrderId,side,reduce) {
       // only the first few execution legs or pending fee fields visible yet.
       const legs = text.split('\n').map(row => row.split('\t'));
       return legs.every(row => row.slice(2).every(value => Number.isFinite(Number(value)))) &&
-        Math.abs(legs.reduce((sum, row) => sum + Number(row[2]), 0) - 0.001) <= 1e-12;
+        Math.abs(legs.reduce((sum, row) => sum + Number(row[2]), 0) - Number(quantity)) <= 1e-12;
     });
   const legs=rows.split('\n').map(row=>row.split('\t'));
   return legs;
 }
 (async()=>{
-  const result={tenant,maker,legs:[]};
+  const result={tenant,maker,quantity,legs:[]};
   const browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_BUNDLED_CHROMIUM === 'true' ? undefined : 'chrome'});
   if (process.env.GITHUB_ACTIONS === 'true') {
     const directoryPage = await browser.newPage();
@@ -89,7 +91,7 @@ async function pairProof(customer,clientOrderId,side,reduce) {
       const displayed=await session.page.locator(quote).allTextContents();
       const prices=displayed.map(x=>Number(x.replace(/,/g,''))).filter(x=>Number.isFinite(x)&&x>0);
       if (!prices.length) throw Error('No executable prices displayed');
-      const reply=await place(session,side,null,'Market',{reduceOnly:reduce});
+      const reply=await place(session,side,null,'Market',{reduceOnly:reduce,quantity});
       if (!acknowledged(reply)) throw Error('Market order was rejected or timed out');
       const legs=await pairProof(user,reply.clientOrderId,side==='buy'?'Buy':'Sell',reduce);
       const visible=await observeTrade(session,result.legs.flatMap(x=>x.executions).length+legs.length);
@@ -104,7 +106,8 @@ async function pairProof(customer,clientOrderId,side,reduce) {
         if (reduce) {
           await position.waitFor({state:'hidden',timeout:25000});
         } else {
-          const filled = position.filter({hasText:/0\.0010*\b/});
+          const shownQuantity = new RegExp('(^|[^0-9.])' + quantity.replace('.', '\\.') + '0*([^0-9.]|$)');
+          const filled = position.filter({hasText:shownQuantity});
           await filled.waitFor({timeout:25000});
           if (process.env.SIMULATION_TEST_ORDER_TYPES === 'true') {
             await session.page.reload({waitUntil:'domcontentloaded'});
@@ -151,6 +154,28 @@ async function pairProof(customer,clientOrderId,side,reduce) {
         await waitForProof(`SELECT clord_id FROM dc_orders WHERE location='${tenant}' AND user_id='${user}'
           AND clord_id='${resting.clientOrderId}' AND ord_status IN ('Canceled','Cancelled')`);
         result.restingLimitCanceled = true;
+        const restingIds = [];
+        for (const factor of [0.973, 0.974]) {
+          const reply = await place(session,'buy',String(Math.floor(mark*factor)),'Limit',{reduceOnly:false});
+          if (!acknowledged(reply) || !/^[A-Za-z0-9_.:-]{1,128}$/.test(reply.clientOrderId || ''))
+            throw Error('Mass cancel setup did not acknowledge a resting order');
+          restingIds.push(reply.clientOrderId);
+        }
+        if (new Set(restingIds).size !== 2) throw Error('Expected two distinct resting orders');
+        const ids = restingIds.map(id=>"'"+id+"'").join(',');
+        const scoped = `location='${tenant}' AND user_id='${user}' AND clord_id IN (${ids})`;
+        await waitForProof(`SELECT COUNT(*) FROM dc_orders WHERE ${scoped} AND ord_status='New'`, n=>n==='2');
+        const open = session.page.locator('.openOrderWrap:visible');
+        await session.page.locator('.orderWrap').getByRole('tab',{name:'Open Orders',exact:true}).click();
+        await open.locator('tr[data-row-key]').nth(1).waitFor();
+        await open.getByRole('button',{name:'Cancel all',exact:true}).click();
+        await session.page.locator('.ant-modal-confirm:visible .ant-btn-primary').click();
+        await waitForProof(`SELECT COUNT(*) FROM dc_orders WHERE ${scoped} AND ord_status IN ('Canceled','Cancelled')`, n=>n==='2');
+        await open.locator('tr[data-row-key]').first().waitFor({state:'hidden',timeout:45000});
+        await waitForProof(`SELECT COUNT(*) FROM dc_users_balance WHERE location='${tenant}' AND user_id='${user}'
+            AND freezed_margin=0 AND freezed_commission=0`, n=>n==='1');
+        result.massCancel = restingIds;
+
         result.conditionalCancellations = [];
         for (const type of ['TriggerLimit','TriggerMarket','Stop','StopMarket','TakeProfit','TakeProfitMarket']) {
           const order = await dormantOrder(session,type,mark);

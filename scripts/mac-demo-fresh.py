@@ -633,14 +633,17 @@ def main():
     parser.add_argument("build", type=Path, help="Directory from build-mac-demo-core.sh")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--verify-business", action="store_true", help="Verify the new Demo before releasing rollback")
-    parser.add_argument("--trade-memory-mib", nargs=2, type=int, metavar=("HEAP", "CONTAINER"),
-                        help="Trade runtime Java heap and container limit in MiB")
+    for kind in SERVICES:
+        parser.add_argument(f"--{kind}-memory-mib", nargs=2, type=int, metavar=("HEAP", "CONTAINER"),
+                            help=f"{kind.title()} runtime Java heap and container limit in MiB")
     parser.add_argument("--template", type=Path, default=LOCAL / "t549-fresh-business-demo")
     parser.add_argument("--empty-reference", type=Path,
                         help="Protected image and launch reference captured from the retired local Demo")
     args = parser.parse_args()
-    if args.trade_memory_mib and not 0 < args.trade_memory_mib[0] < args.trade_memory_mib[1]:
-        parser.error("Trade container memory must exceed the positive Java heap size")
+    memory_settings = {kind: getattr(args, f"{kind}_memory_mib") for kind in SERVICES}
+    for kind, limits in memory_settings.items():
+        if limits and not 0 < limits[0] < limits[1]:
+            parser.error(f"{kind.title()} container memory must exceed the positive Java heap size")
     out = Path(args.run)
     if (not out.is_absolute() or out.exists() or not re.fullmatch(r"mac-demo-[a-z0-9-]+", out.name)
             or read("uname", "-s") != "Darwin" or read("docker", "context", "show") != "colima"):
@@ -808,6 +811,8 @@ def main():
                 for key in ("order.orderOnly.certifiedDefault.enabled", "order.projection.enabled"):
                     content = re.sub(rf"^{re.escape(key)}=.*\n", "", content, flags=re.M)
                     content = content.rstrip("\n") + f"\n{key}=true\n"
+            if phase == "hostready" and kind == "order" and images.get("order_client_id_retention") == "true":
+                content = update_properties(content, {"order.cluster.idempotency.publishExpiry": "true"})
             if phase == "hostready" and automatic_common:
                 prefix = f"{kind}.common.nodeRuntime."
                 content = update_properties(content, {prefix + key: value for key, value in {
@@ -935,12 +940,12 @@ def main():
                  f"otc.mac.demo.generation={generation}"]
         environment = old_node["Config"]["Env"]
         memory = old_node["HostConfig"]["Memory"]
-        if kind == "trade" and phase == "hostready" and args.trade_memory_mib:
-            heap, container = args.trade_memory_mib
+        if phase == "hostready" and memory_settings[kind]:
+            heap, container = memory_settings[kind]
             options = next(entry for entry in environment if entry.startswith("JAVA_OPTS="))
             updated, count = re.subn(r"(?<!\S)-Xmx\d+[kKmMgG]?(?=\s|$)", f"-Xmx{heap}m", options)
             if count != 1:
-                raise RuntimeError("Expected one explicit Trade Java heap size")
+                raise RuntimeError(f"Expected one explicit {service} Java heap size")
             environment = [updated if entry == options else entry for entry in environment]
             memory = container * 1024**2
         for value, flag in ((memory, "--memory"), (old_node["HostConfig"]["NanoCpus"], "--cpus")):

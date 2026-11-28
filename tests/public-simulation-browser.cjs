@@ -109,7 +109,7 @@ async function place(session,side,price,kind="Limit",options={}){
   await panel.getByRole('checkbox',{name:'Reduce Only',exact:true}).setChecked(options.reduceOnly);
  }
  if(options.postOnly)await panel.getByRole('checkbox',{name:'Post Only',exact:true}).check();
- await panel.getByRole('textbox',{name:'Amount',exact:true}).fill('0.001');
+ await panel.getByRole('textbox',{name:'Amount',exact:true}).fill(options.quantity || '0.001');
  const action=options.reduceOnly?(side==='buy'?/Close Short/i:/Close Long/i)
   :(side==='buy'?/Open Long|Buy\s*\/\s*Long/i:/Open Short|Sell\s*\/\s*Short/i);
  await panel.getByRole('button',{name:action}).click();

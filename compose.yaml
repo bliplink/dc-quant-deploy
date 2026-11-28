@@ -42,6 +42,7 @@ services:
       - --port=${MYSQL_PORT:-33306}
       - --bind-address=127.0.0.1
       - --innodb-buffer-pool-size=512M
+      - --binlog-expire-logs-seconds=${MYSQL_BINLOG_EXPIRE_LOGS_SECONDS:-2592000}
       - --max-connections=300
     volumes:
       - ${DEPLOY_ROOT}/data/mysql:/var/lib/mysql
@@ -502,6 +503,7 @@ services:
       TRIAL_LIQUIDITY_BOOTSTRAP_ENABLED: ${TRIAL_LIQUIDITY_BOOTSTRAP_ENABLED:-false}
       TRIAL_LIQUIDITY_DEMO_RETRY_ENABLED: ${TRIAL_LIQUIDITY_DEMO_RETRY_ENABLED:-false}
       TRIAL_LIQUIDITY_TAPE_ENABLED: ${TRIAL_LIQUIDITY_TAPE_ENABLED:-false}
+      TRIAL_LIQUIDITY_MARGIN_BUDGET: ${TRIAL_LIQUIDITY_MARGIN_BUDGET:-1000}
       TRIAL_LIQUIDITY_MASTER_KEY: ${TRIAL_LIQUIDITY_MASTER_KEY:-}
       TRIAL_LIQUIDITY_GATEWAY_URL: ${TRIAL_LIQUIDITY_GATEWAY_URL:-http://127.0.0.1:18088/httpapi/}
     volumes:
