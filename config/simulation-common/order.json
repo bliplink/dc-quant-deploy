@@ -64,6 +64,7 @@
     "order.cluster.state.enabled": "true",
     "order.cluster.state.replication.required": "true",
     "order.cluster.state.required": "true",
+    "order.cluster.idempotency.publishExpiry": "true",
     "order.common.certifiedCancel.enabled": "true",
     "order.common.cluster.required": "true",
     "order.common.control.enabled": "true",
