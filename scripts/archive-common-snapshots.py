@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import tempfile
 import time
 
@@ -202,6 +203,30 @@ def archive(root, apply, limit, cutoff):
     return count, source_bytes, saved
 
 
+def common_ready(address, namespace):
+    if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", address):
+        raise ValueError("expected the original local ZooKeeper address")
+    if not re.fullmatch(r"/otc/[A-Za-z0-9_.-]+", namespace):
+        raise ValueError("expected the original Common namespace")
+    partitions = {f"P{number:03d}" for number in range(256)}
+    for service in ("order", "trade"):
+        try:
+            output = subprocess.check_output(
+                ["docker", "exec", "dc-saas-zookeeper", "zkCli.sh", "-server",
+                 address, "get", f"{namespace}/{service}/manifest"],
+                stderr=subprocess.DEVNULL, text=True, timeout=12,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        assignments = [line.split("|") for line in output.splitlines()
+                       if re.match(r"^P[0-9]{3}\|", line)]
+        if (len(assignments) != len(partitions)
+                or {row[0] for row in assignments} != partitions
+                or any(len(row) < 6 or row[5] != "READY" for row in assignments)):
+            return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="the Common volume root")
@@ -214,7 +239,12 @@ def main():
             or args.minimum_age_hours < 1):
         parser.error("use an absolute Common volume root, a nonnegative budget and an age of at least one hour")
     cutoff = time.time() - args.minimum_age_hours * 3600
+    address = os.environ.get("OTC_ARCHIVE_ZOOKEEPER")
+    namespace = os.environ.get("OTC_ARCHIVE_NAMESPACE")
     if args.apply:
+        if (address or namespace) and not common_ready(address or "", namespace or ""):
+            print("Skipped archive while the Common partition census is incomplete or recovering")
+            return
         fd = os.open(args.root / ".otc-snapshot-archive.lock",
                      os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as lock:

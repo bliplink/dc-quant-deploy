@@ -2,8 +2,7 @@
 Description=Periodically archive superseded Common snapshots in volume %i
 
 [Timer]
-OnBootSec=10min
-OnUnitInactiveSec=10min
+OnCalendar=*-*-* *:00/10:00
 AccuracySec=30s
 
 [Install]

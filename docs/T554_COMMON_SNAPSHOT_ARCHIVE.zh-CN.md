@@ -23,7 +23,9 @@ sudo systemctl start --no-block "opentradingcore-snapshot-archive@$volume.servic
 sudo journalctl -u "opentradingcore-snapshot-archive@$volume.service" --no-pager -n 15
 ```
 
-首轮处理积压。之后每轮结束约十分钟后再次运行。更换部署卷时，在新卷上启用定时器，并停用已退役卷的同名定时器。
+任务每十分钟运行一次，每轮最多读取 4 GiB 原件，优先保证交易服务的 CPU 和磁盘调度。更换部署卷时，在新卷上启用定时器，并停用已退役卷的同名定时器。
+
+Mac Demo 在 `/etc/opentradingcore/snapshot-archive/<卷名>.conf` 配置 `OTC_ARCHIVE_ZOOKEEPER=127.0.0.1:<原端口>` 和 `OTC_ARCHIVE_NAMESPACE=/otc/<原命名空间>`。Order 或 Trade 的任何分区处于恢复中，当前一轮归档会跳过。
 
 ## 核验或恢复一份归档
 

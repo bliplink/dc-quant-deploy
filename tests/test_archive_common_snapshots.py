@@ -37,9 +37,9 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
         os.utime(image, (time.time() - age,) * 2)
         return image, payload
 
-    def run_archiver(self, *args):
+    def run_archiver(self, *args, env=None):
         return subprocess.run([sys.executable, str(SCRIPT), str(self.root), *args],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=env)
 
     def test_preserves_pin_two_previous_and_other_epochs(self):
         other, _ = self.make_image(1, 1)
@@ -85,6 +85,29 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(all(img.exists() for img, _ in self.images.values()))
         self.assertIn("pinned Common snapshot hash mismatch", result.stderr)
+
+    def test_recovering_partition_skips_archive(self):
+        fake_docker = self.root / "docker"
+        fake_docker.write_text(
+            "#!/bin/sh\n"
+            "i=0\n"
+            "while [ \"$i\" -lt 256 ]; do\n"
+            "  state=READY\n"
+            "  if [ \"$i\" -eq 185 ] && [ \"$7\" = /otc/demo/trade/manifest ]; then\n"
+            "    state=RECOVERING\n"
+            "  fi\n"
+            "  printf 'P%03d|2|A|B|STRICT_QUORUM|%s\\n' \"$i\" \"$state\"\n"
+            "  i=$((i+1))\n"
+            "done\n"
+        )
+        fake_docker.chmod(0o700)
+        env = {**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}",
+               "OTC_ARCHIVE_ZOOKEEPER": "127.0.0.1:2181",
+               "OTC_ARCHIVE_NAMESPACE": "/otc/demo"}
+        result = self.run_archiver("--apply", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Skipped archive", result.stdout)
+        self.assertTrue(all(img.exists() for img, _ in self.images.values()))
 
 
 if __name__ == "__main__":

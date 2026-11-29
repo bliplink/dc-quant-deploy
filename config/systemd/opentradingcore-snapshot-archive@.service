@@ -11,4 +11,5 @@ IOWeight=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=6
 TimeoutStartSec=infinity
-ExecStart=/usr/bin/python3 /usr/local/libexec/opentradingcore/archive-common-snapshots.py /var/lib/docker/volumes/%i/_data --apply
+EnvironmentFile=-/etc/opentradingcore/snapshot-archive/%i.conf
+ExecStart=/usr/bin/python3 /usr/local/libexec/opentradingcore/archive-common-snapshots.py /var/lib/docker/volumes/%i/_data --apply --max-source-bytes 4294967296
