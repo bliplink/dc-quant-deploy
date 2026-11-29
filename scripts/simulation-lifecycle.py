@@ -52,10 +52,10 @@ class Installation:
         self.compose = ("docker", "compose", "-p", self.generation, "--env-file", str(self.root / "demo.env"),
                         "-f", str(self.spec), "-f", str(self.override))
 
-    def compose_up(self, *services, timeout=360):
+    def compose_up(self, *services, wait=True):
+        readiness = ["--wait", "--wait-timeout", "360"] if wait else []
         try:
-            call(*self.compose, "up", "-d", "--no-deps", "--pull", "never", "--wait",
-                 "--wait-timeout", str(timeout), *services)
+            call(*self.compose, "up", "-d", "--no-deps", "--pull", "never", *readiness, *services)
         except RuntimeError as error:
             raise RuntimeError("Compose could not start " + ", ".join(services)) from error
 
@@ -205,7 +205,9 @@ class Installation:
         voters = [row["Id"] for row in core if row["Name"].endswith("-hostready")]
         call("docker", "start", *witnesses)
         dependencies = [service for service in simulation.common.APPS if service != "mdsvr"]
-        self.compose_up(*dependencies, simulation.common.PROJECTION)
+        # The gateway and voter discovery start together. Check their final
+        # readiness after the original voters have been started, as on first boot.
+        self.compose_up(*dependencies, simulation.common.PROJECTION, wait=False)
         call("docker", "start", *voters)
         for row in inspect(*voters):
             name = row["Name"].lstrip("/")
