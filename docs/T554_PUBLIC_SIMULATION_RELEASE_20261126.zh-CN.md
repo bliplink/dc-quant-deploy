@@ -176,6 +176,8 @@ sudo bash OpenTradingCore-install.run
 
 在 Ubuntu 24.04 新机检出发布分支，在有权限访问该运行制品的账户下运行下列命令。`RUN_ID` 为已验收的运行号，`OWNER_IDENTITY` 为该批加密镜像的解密身份文件。首次安装自动补齐 Docker 和依赖，使用空 Docker 引擎。默认状态目录为 `~/.opentradingcore/simulation`，以 root 运行时为 `/var/lib/opentradingcore/simulation`。可通过 `SIMULATION_STATE_DIR` 指定私有目录。解密身份只留在发布机时，使用上面的完整交付目录。
 
+将运行号写为 `latest` 可选择发布分支最近一次成功的运行。当前 GitHub 制品保留三天，长期离线交付需在过期前导出。安装成功后自动清掉这次下载的 OCI 暂存文件，Docker 镜像及部署配置继续使用。
+
 ```sh
 ./scripts/simulation-release.sh install "$RUN_ID" "$OWNER_IDENTITY"
 ./scripts/simulation-release.sh update "$NEXT_RUN_ID" "$OWNER_IDENTITY" api-docs

@@ -145,10 +145,11 @@ def main():
     install(out, control_only=True)
 
 
-def wait_marker(node, marker, timeout=240):
+def wait_marker(node, marker, timeout=240, since=None):
     until = time.monotonic() + timeout
+    flags = ["--since", since] if since else []
     while time.monotonic() < until:
-        logs = call("docker", "logs", node)
+        logs = call("docker", "logs", *flags, node)
         if marker in logs:
             return
         if call("docker", "inspect", "-f", "{{.State.Running}}", node) != "true":

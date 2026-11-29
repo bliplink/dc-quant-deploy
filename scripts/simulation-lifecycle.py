@@ -155,8 +155,9 @@ class Installation:
     def owned_containers(self):
         ids = call("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + self.generation).splitlines()
         apps = inspect(*ids)
-        bare = inspect(*(name for name in self.state["runningImages"] if name.startswith("/" + self.generation + "-")))
-        if len(bare) != 6 or any(row["Image"] != self.state["runningImages"].get(row["Name"]) for row in apps + bare):
+        voters, witnesses = install.core_containers(self.generation)
+        bare = inspect(*voters, *witnesses)
+        if any(row["Image"] != self.state["runningImages"].get(row["Name"]) for row in apps + bare):
             raise RuntimeError("Installation ownership or image identity changed")
         return {row["Config"]["Labels"]["com.docker.compose.service"]: row for row in apps}, bare
 
@@ -199,7 +200,8 @@ class Installation:
             name = row["Name"].lstrip("/")
             kind, slot, _ = name.removeprefix(self.generation + "-").split("-")
             service = simulation.common.SERVICES[kind]
-            simulation.wait_marker(name, f"COMMON_GATEWAY_DISCOVERY_CERTIFIED service={service} node={service}{slot.upper()}")
+            simulation.wait_marker(name, f"COMMON_GATEWAY_DISCOVERY_CERTIFIED service={service} node={service}{slot.upper()}",
+                                   since=row["State"]["StartedAt"])
         self.compose_up(*simulation.APPS)
         until = time.monotonic() + 480
         while True:

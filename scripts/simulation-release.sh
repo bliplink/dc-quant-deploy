@@ -12,6 +12,7 @@ Usage:
   simulation-release.sh resume
 
 Set SIMULATION_STATE_DIR to use a custom private directory.
+Use latest in place of RUN_ID to select the most recent successful release run.
 Updates select api-docs, platform-web, public-web, tenant-web or trade-web.
 USAGE
 }
@@ -39,7 +40,7 @@ fi
 run="${1:?expected an accepted GitHub Actions run ID}"
 identity="${2:?expected the release owner identity file}"
 shift 2
-[[ "$run" =~ ^[0-9]+$ && -f "$identity" ]]
+[[ ( "$run" == latest || "$run" =~ ^[0-9]+$ ) && -f "$identity" ]]
 if [[ "$operation" == install && $# != 0 || "$operation" == update && $# == 0 ]]; then usage >&2; exit 2; fi
 for component in "$@"; do
   case "$component" in
@@ -82,6 +83,12 @@ work="$(mktemp -d "$store/.download-XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 
 repo=bliplink/dc-quant-deploy
+if [[ "$run" == latest ]]; then
+  run="$(gh run list --repo "$repo" --workflow public-simulation-candidate.yml \
+    --branch release/public-simulation-20261126 --event push --status success --limit 1 \
+    --json databaseId --jq '.[0].databaseId')"
+  [[ "$run" =~ ^[0-9]+$ ]] || { printf '%s\n' 'No accepted release run was found.' >&2; exit 1; }
+fi
 revision="$(gh run view "$run" --repo "$repo" --json conclusion,headSha --jq 'select(.conclusion=="success") | .headSha')"
 [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
 release="$store/$revision"
@@ -99,6 +106,7 @@ fi
 digest="$(sha256sum "$release/simulation-images.json" | cut -d' ' -f1)"
 if [[ "$operation" == install ]]; then
   bash "$release/install.sh" "$digest" "$state"
+  find "$release" -maxdepth 1 -type f -name '*.oci.tar' -delete
 else
   args=()
   for component in "$@"; do args+=(--component "$component"); done

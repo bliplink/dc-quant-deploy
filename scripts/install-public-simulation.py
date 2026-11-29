@@ -22,14 +22,19 @@ spec.loader.exec_module(simulation)
 call = simulation.call
 
 
+def core_containers(generation):
+    voters = [f"{generation}-{kind}-{slot.lower()}-hostready" for kind in simulation.common.SERVICES
+              for slot in simulation.common.SLOTS]
+    witnesses = [f"{generation}-{kind}-witness" for kind in simulation.common.SERVICES]
+    return voters, witnesses
+
+
 def inventory(generation):
-    nodes = [f"{generation}-{kind}-{slot.lower()}-hostready" for kind in simulation.common.SERVICES
-             for slot in simulation.common.SLOTS]
-    nodes += [f"{generation}-{kind}-witness" for kind in simulation.common.SERVICES]
+    voters, witnesses = core_containers(generation)
     services = [*simulation.common.INFRA, *simulation.APPS]
     compose = ["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + generation]
     ids = call(*compose).splitlines()
-    rows = json.loads(call("docker", "inspect", *ids, *nodes))
+    rows = json.loads(call("docker", "inspect", *ids, *voters, *witnesses))
     apps = {row["Config"]["Labels"].get("com.docker.compose.service"): row for row in rows
             if row["Config"]["Labels"].get("com.docker.compose.project") == generation}
     if set(apps) != set(services):
