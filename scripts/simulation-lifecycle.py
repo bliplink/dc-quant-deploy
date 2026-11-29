@@ -53,8 +53,11 @@ class Installation:
                         "-f", str(self.spec), "-f", str(self.override))
 
     def compose_up(self, *services, timeout=360):
-        call(*self.compose, "up", "-d", "--no-deps", "--pull", "never", "--wait",
-             "--wait-timeout", str(timeout), *services)
+        try:
+            call(*self.compose, "up", "-d", "--no-deps", "--pull", "never", "--wait",
+                 "--wait-timeout", str(timeout), *services)
+        except RuntimeError as error:
+            raise RuntimeError("Compose could not start " + ", ".join(services)) from error
 
     def assert_running(self):
         if install.inventory(self.generation) != self.state["runningImages"]:
@@ -189,7 +192,15 @@ class Installation:
         apps, core = self.owned_containers()
         if not set(simulation.common.INFRA) <= apps.keys():
             raise RuntimeError("The original database containers are required to reinstall")
-        call(*self.compose, "start", "--wait", "--wait-timeout", "360", *simulation.common.INFRA)
+        databases = [apps[service]["Id"] for service in simulation.common.INFRA]
+        call("docker", "start", *databases)
+
+        def databases_ready():
+            return all(row["State"]["Running"] and row["State"].get("Health", {}).get("Status") == "healthy"
+                       for row in inspect(*databases))
+
+        simulation.common.until(databases_ready, "original database containers healthy", 360)
+        print(f"{self.generation} original databases and ZooKeeper restarted", flush=True)
         witnesses = [row["Id"] for row in core if row["Name"].endswith("-witness")]
         voters = [row["Id"] for row in core if row["Name"].endswith("-hostready")]
         call("docker", "start", *witnesses)
@@ -202,6 +213,7 @@ class Installation:
             service = simulation.common.SERVICES[kind]
             simulation.wait_marker(name, f"COMMON_GATEWAY_DISCOVERY_CERTIFIED service={service} node={service}{slot.upper()}",
                                    since=row["State"]["StartedAt"])
+        print(f"{self.generation} four original voters registered through Common", flush=True)
         self.compose_up(*simulation.APPS)
         until = time.monotonic() + 480
         while True:
