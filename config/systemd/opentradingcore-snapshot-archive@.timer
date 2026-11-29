@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically archive superseded Common snapshots in volume %i
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=10min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

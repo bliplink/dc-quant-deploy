@@ -1,0 +1,32 @@
+# Common 主快照自动归档
+
+适用于使用 Common opaque-v2 快照的 Order 和 Trade。归档任务部署在持有 Docker 数据卷的 Linux 主机上。Mac Demo 在原 Colima 虚拟机内运行该任务。
+
+任务仅压缩各主节点快照目录中同一 Epoch 内已被当前指针替代的快照。当前指针对应的文件、之前两份快照以及最近一小时生成的文件均保留原样。副本快照、恢复阶段证据、WAL 和提交索引由 Common 原流程管理。
+
+任务核对原文件、封存元数据和解压后的 SHA-256，持久化压缩件后才释放原快照。原封存元数据保留在原目录。若在写完压缩件后中断，下一次运行会重新核验压缩件后继续。归档文件的 SHA-256 以解压后的原始字节为准。
+
+## 在 Docker 数据卷所在 Linux 主机启用
+
+在仓库根目录操作。将 `volume` 设置为当前 Common Docker 卷名。可先运行不带 `--apply` 的命令查看归档候选数量。
+
+```sh
+volume=mac-demo-20261129-005941-ready
+sudo python3 scripts/archive-common-snapshots.py "/var/lib/docker/volumes/$volume/_data"
+sudo install -D -m 0755 scripts/archive-common-snapshots.py \
+  /usr/local/libexec/opentradingcore/archive-common-snapshots.py
+sudo install -m 0644 config/systemd/opentradingcore-snapshot-archive@.{service,timer} \
+  /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now "opentradingcore-snapshot-archive@$volume.timer"
+sudo systemctl start --no-block "opentradingcore-snapshot-archive@$volume.service"
+sudo journalctl -u "opentradingcore-snapshot-archive@$volume.service" --no-pager -n 15
+```
+
+首轮处理积压。之后每轮结束约十分钟后再次运行。更换部署卷时，在新卷上启用定时器，并停用已退役卷的同名定时器。
+
+## 核验或恢复一份归档
+
+先在独立目录解压。计算解压文件的 SHA-256 并与原 `.properties` 的 `sha256` 核对。若要将其用于恢复，继续走 Common 对原 Epoch、原提交水位和快照的核验流程。
+
+此任务保留压缩件。Common WAL 和提交索引的自动封存与容量回收，需要接通运行时的日志切段、主备恢复边界和消费者水位。

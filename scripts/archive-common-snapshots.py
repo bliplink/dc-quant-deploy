@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Compress superseded Common v2 primary snapshots in place for cold storage.
+
+Common only serves the current pin from this directory. Keep the pinned image,
+the previous two images, and all recent images available as original files.
+The .properties seal stays at its original path. To recover an archived image
+offline, decompress its .snapshot.gz and check the SHA-256 in that seal.
+"""
+
+import argparse
+import fcntl
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+import time
+
+
+IMAGE = re.compile(r"e([1-9][0-9]*)-s([1-9][0-9]*)-([a-f0-9]{64})\.snapshot")
+PARTITION = re.compile(r"P[0-9]{3}")
+PIN = re.compile(rb"opaque-v2\n([1-9][0-9]*)\n([1-9][0-9]*)\n([a-f0-9]{64})\n")
+CHUNK = 1 << 20
+
+
+def open_regular(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ValueError(f"expected regular file: {path}")
+    return os.fdopen(fd, "rb")
+
+
+def read_small(path, limit):
+    with open_regular(path) as source:
+        data = source.read(limit + 1)
+    if not data or len(data) > limit:
+        raise ValueError(f"invalid metadata size: {path}")
+    return data
+
+
+def read_pin(directory, verify=False):
+    match = PIN.fullmatch(read_small(directory / "opaque-v2-current.pin", 256))
+    if not match:
+        raise ValueError(f"invalid Common snapshot pin: {directory}")
+    epoch, sequence, digest = match.groups()
+    image = directory / f"e{epoch.decode()}-s{sequence.decode()}-{digest.decode()}.snapshot"
+    verify_seal(image, int(epoch), int(sequence), digest.decode())
+    with open_regular(image) as source:
+        if verify:
+            actual = hashlib.sha256()
+            while block := source.read(CHUNK):
+                actual.update(block)
+            if actual.hexdigest().encode() != digest:
+                raise ValueError(f"pinned Common snapshot hash mismatch: {image}")
+    return int(epoch), int(sequence)
+
+
+def verify_seal(image, epoch, sequence, digest):
+    data = read_small(image.with_suffix(".properties"), 8192)
+    entries = {}
+    for line in data.decode("ascii").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, value = line.split("=", 1)
+        if key in entries:
+            raise ValueError(f"duplicate Common seal field: {image}")
+        entries[key] = value
+    expected = {
+        "format": "2", "partition": image.parent.name, "epoch": str(epoch),
+        "sequence": str(sequence), "committedStateSeq": str(sequence),
+        "committedStateEpoch": str(epoch), "commitMarkerSeq": "0", "sha256": digest,
+    }
+    if entries != expected:
+        raise ValueError(f"Common seal does not match archived snapshot: {image}")
+    return data
+
+
+def verify_archive(path, length, digest):
+    actual = hashlib.sha256()
+    size = 0
+    with open_regular(path) as archived, gzip.GzipFile(fileobj=archived) as restored:
+        while block := restored.read(CHUNK):
+            size += len(block)
+            if size > length:
+                raise ValueError(f"archive exceeds original size: {path}")
+            actual.update(block)
+    if size != length or actual.hexdigest() != digest:
+        raise ValueError(f"archive does not match original seal: {path}")
+
+
+def identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def archive_image(image, epoch, sequence, digest):
+    seal = verify_seal(image, epoch, sequence, digest)
+    destination = image.with_suffix(".snapshot.gz")
+    directory_fd = os.open(image.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with open_regular(image) as source:
+            info = os.fstat(source.fileno())
+            if info.st_nlink != 1:
+                return 0
+            fd, temporary = tempfile.mkstemp(prefix=".otc-archive-", dir=image.parent)
+            try:
+                source_hash = hashlib.sha256()
+                with os.fdopen(fd, "wb") as output:
+                    with gzip.GzipFile(filename="", fileobj=output, mode="wb",
+                                       compresslevel=1, mtime=0) as compressed:
+                        while block := source.read(CHUNK):
+                            source_hash.update(block)
+                            compressed.write(block)
+                    output.flush()
+                    os.fsync(output.fileno())
+                if source_hash.hexdigest() != digest:
+                    raise ValueError(f"source does not match original seal: {image}")
+                verify_archive(temporary, info.st_size, digest)
+                if os.stat(temporary).st_blocks >= info.st_blocks:
+                    return 0
+                try:
+                    os.link(temporary, destination, follow_symlinks=False)
+                except FileExistsError:
+                    verify_archive(destination, info.st_size, digest)
+                os.fsync(directory_fd)
+            finally:
+                os.unlink(temporary)
+            # A pin can advance while compression runs. Never follow it into
+            # a different epoch or move an image that is currently selected.
+            pin_epoch, pin_sequence = read_pin(image.parent)
+            if pin_epoch != epoch or pin_sequence <= sequence:
+                return 0
+            if (identity(image.lstat()) != identity(info)
+                    or verify_seal(image, epoch, sequence, digest) != seal):
+                raise ValueError(f"sealed source changed during archiving: {image}")
+            saved = (info.st_blocks - destination.stat().st_blocks) * 512
+            image.unlink()
+            os.fsync(directory_fd)
+            return saved
+    finally:
+        os.close(directory_fd)
+
+
+def candidates(directory, cutoff, apply):
+    epoch, current = read_pin(directory, verify=apply)
+    images = []
+    sequences = set()
+    for image in directory.iterdir():
+        if apply and re.fullmatch(r"\.otc-archive-[a-z0-9_]{8}", image.name):
+            # The volume-wide lock excludes other archivers. Only our own
+            # unpublished temporary files can remain after a crash.
+            if stat.S_ISREG(image.lstat().st_mode):
+                image.unlink()
+        match = IMAGE.fullmatch(image.name)
+        if match and int(match[1]) == epoch and int(match[2]) < current:
+            sequence = int(match[2])
+            if sequence in sequences:
+                raise ValueError(f"ambiguous Common snapshot sequence: {directory} {sequence}")
+            sequences.add(sequence)
+            images.append((sequence, image, match[3]))
+    # Retain two previous plaintext snapshots even on low-traffic shards.
+    images.sort(reverse=True)
+    for sequence, image, digest in reversed(images[2:]):
+        info = image.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_mtime <= cutoff:
+            yield image, epoch, sequence, digest, info.st_size
+
+
+def archive(root, apply, limit, cutoff):
+    count = source_bytes = saved = 0
+    report_at = 4 << 30
+    for service in ("OrderSvr", "TradeSvr"):
+        for suffix in ("A", "B"):
+            snapshots = root / service / (service + suffix) / "snapshots"
+            if not snapshots.is_dir():
+                continue
+            if snapshots.resolve() != snapshots:
+                raise ValueError(f"unsafe Common snapshot path: {snapshots}")
+            for directory in sorted(snapshots.iterdir()):
+                if not PARTITION.fullmatch(directory.name):
+                    continue
+                if directory.resolve() != directory or not directory.is_dir():
+                    raise ValueError(f"unsafe Common partition path: {directory}")
+                if not (directory / "opaque-v2-current.pin").exists():
+                    continue
+                for image, epoch, sequence, digest, size in candidates(directory, cutoff, apply):
+                    if limit and source_bytes + size > limit:
+                        return count, source_bytes, saved
+                    source_bytes += size
+                    if apply:
+                        released = archive_image(image, epoch, sequence, digest)
+                        if released == 0:
+                            continue
+                        saved += released
+                    count += 1
+                    if apply and source_bytes >= report_at:
+                        print(f"images={count} source_bytes={source_bytes} saved_bytes={saved}",
+                              flush=True)
+                        report_at = source_bytes + (4 << 30)
+    return count, source_bytes, saved
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path, help="the Common volume root")
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--max-source-bytes", type=int, default=0)
+    parser.add_argument("--minimum-age-hours", type=int, default=1)
+    args = parser.parse_args()
+    if (not args.root.is_absolute() or args.root.resolve() != args.root
+            or not args.root.is_dir() or args.max_source_bytes < 0
+            or args.minimum_age_hours < 1):
+        parser.error("use an absolute Common volume root, a nonnegative budget and an age of at least one hour")
+    cutoff = time.time() - args.minimum_age_hours * 3600
+    if args.apply:
+        fd = os.open(args.root / ".otc-snapshot-archive.lock",
+                     os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            count, source_bytes, saved = archive(args.root, True, args.max_source_bytes, cutoff)
+    else:
+        count, source_bytes, saved = archive(args.root, False, args.max_source_bytes, cutoff)
+    print(f"apply={args.apply} images={count} source_bytes={source_bytes} saved_bytes={saved}")
+
+
+if __name__ == "__main__":
+    main()

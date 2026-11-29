@@ -1,0 +1,12 @@
+[Unit]
+Description=Archive superseded Common snapshots in volume %i
+After=docker.service
+ConditionPathIsDirectory=/var/lib/docker/volumes/%i/_data
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec=infinity
+ExecStart=/usr/bin/python3 /usr/local/libexec/opentradingcore/archive-common-snapshots.py /var/lib/docker/volumes/%i/_data --apply
