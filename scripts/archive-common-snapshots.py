@@ -214,7 +214,7 @@ def expire_archives(directory, cutoff, apply):
     return expired, released
 
 
-def archive(root, apply, limit, cutoff, expiry_cutoff, include_retired):
+def archive(root, apply, limit, cutoff, expiry_cutoff, include_retired, ready=None):
     count = source_bytes = saved = expired = expired_bytes = 0
     budget_exhausted = False
     report_at = 4 << 30
@@ -232,6 +232,9 @@ def archive(root, apply, limit, cutoff, expiry_cutoff, include_retired):
                     raise ValueError(f"unsafe Common partition path: {directory}")
                 if not (directory / "opaque-v2-current.pin").exists():
                     continue
+                if ready is not None and not ready():
+                    print("Paused archive batch after Common stopped reporting verified voter readiness")
+                    return count, source_bytes, saved, expired, expired_bytes
                 if expiry_cutoff is not None:
                     removed, released = expire_archives(directory, expiry_cutoff, apply)
                     expired += removed
@@ -242,6 +245,9 @@ def archive(root, apply, limit, cutoff, expiry_cutoff, include_retired):
                     if limit and source_bytes + size > limit:
                         budget_exhausted = True
                         break
+                    if ready is not None and not ready():
+                        print("Paused archive batch after Common stopped reporting verified voter readiness")
+                        return count, source_bytes, saved, expired, expired_bytes
                     source_bytes += size
                     if apply:
                         released = archive_image(image, epoch, sequence, digest, include_retired)
@@ -338,14 +344,25 @@ def main():
     address = os.environ.get("OTC_ARCHIVE_ZOOKEEPER")
     namespace = os.environ.get("OTC_ARCHIVE_NAMESPACE")
     if args.apply:
-        if (address or namespace) and not common_ready(address or "", namespace or ""):
+        next_check = 0.0
+        last_ready = False
+
+        def check_voters():
+            nonlocal next_check, last_ready
+            if time.monotonic() >= next_check:
+                last_ready = common_ready(address or "", namespace or "")
+                next_check = time.monotonic() + 60
+            return last_ready
+
+        ready = check_voters if address or namespace else None
+        if ready is not None and not ready():
             print("Skipped archive while Common is recovering or its voter readiness could not be verified")
             return
         fd = os.open(args.root / ".otc-snapshot-archive.lock",
                      os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = archive(*archive_args)
+            result = archive(*archive_args, ready=ready)
     else:
         result = archive(*archive_args)
     count, source_bytes, saved, expired, expired_bytes = result

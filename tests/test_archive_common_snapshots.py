@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -184,6 +185,19 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
                 self.assertTrue(all(img.exists() for img, _ in self.images.values()))
             else:
                 self.assertIn("images=4", result.stdout)
+
+    def test_batch_stops_when_voter_readiness_is_lost_between_images(self):
+        archiver = runpy.run_path(str(SCRIPT))
+        health = iter((True, True, False))
+        result = archiver["archive"](
+            self.root, True, 0, time.time() - 3600, None, False,
+            ready=lambda: next(health),
+        )
+        self.assertEqual(result[0], 1)
+        first, payload = self.images[1]
+        self.assertFalse(first.exists())
+        self.assertEqual(gzip.decompress(first.with_suffix(".snapshot.gz").read_bytes()), payload)
+        self.assertTrue(all(image.exists() for image, _ in list(self.images.values())[1:]))
 
 
 if __name__ == "__main__":
