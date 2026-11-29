@@ -6,6 +6,8 @@ ConditionPathIsDirectory=/var/lib/docker/volumes/%i/_data
 [Service]
 Type=oneshot
 Nice=10
+CPUQuota=35%
+IOWeight=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=6
 TimeoutStartSec=infinity
