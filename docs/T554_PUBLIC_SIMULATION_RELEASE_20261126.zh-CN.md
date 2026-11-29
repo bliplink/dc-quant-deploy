@@ -188,3 +188,5 @@ sudo bash OpenTradingCore-install.run
 在线更新可一次指定一个或多个前端服务。可选项为 `api-docs`、`platform-web`、`public-web`、`tenant-web`、`trade-web`。只拉取这些组件的镜像，启动后核对健康、现役 Common 分区与十租户报价。镜像切换未完成时保留原配置供恢复。Order、Trade 及其他后端的跨版本原卷更新仍需独立升级验收。
 
 卸载移除应用容器，停用并保留当前数据库和 Common 原容器、卷与配置。运行 `resume` 或再次 `install` 使用原库恢复服务与租户。主站和交易页在卸载时下线。命令只处理安装凭据标识的单个部署代次。
+
+双架构实装均从空 Docker 引擎开始。验收检查 API Docs 单独换镜像、重复卸载、原卷重装、十个原租户重新报价。重装后每个平台完成 40 笔市价开平仓并核对结算余额。[x86_64 验收](https://github.com/bliplink/dc-quant-deploy/actions/runs/46224207718/job/141225471489) · [ARM64 验收](https://github.com/bliplink/dc-quant-deploy/actions/runs/46224207718/job/141225471658)
