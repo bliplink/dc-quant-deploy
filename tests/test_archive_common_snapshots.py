@@ -1,3 +1,4 @@
+import base64
 import gzip
 import hashlib
 import os
@@ -124,14 +125,26 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
         self.assertEqual(pinned.read_bytes(), payload)
         self.assertIn("expired_archives=0", self.run_archiver("--retention-hours", "48", "--apply").stdout)
 
-    def test_recovering_partition_skips_archive(self):
+    def fake_common(self):
         fake_docker = self.root / "docker"
         fake_docker.write_text(
             "#!/bin/sh\n"
+            "if [ \"$6\" = ls ]; then\n"
+            "  if [ \"$7\" = /otc/demo/trade/leases ]; then\n"
+            "    printf '%s\\n' \"[${TEST_TRADE_LEASES:-A, B}]\"\n"
+            "  else\n"
+            "    printf '[A, B]\\n'\n"
+            "  fi\n"
+            "  exit\n"
+            "fi\n"
+            "if [ \"$7\" = /otc/demo/trade/leases/poison-P001-A ]; then\n"
+            "  printf '%s|c2ln\\n' \"$TEST_POISON_CLAIM\"\n"
+            "  exit\n"
+            "fi\n"
             "i=0\n"
             "while [ \"$i\" -lt 256 ]; do\n"
             "  state=READY\n"
-            "  if [ \"$i\" -eq 185 ] && [ \"$7\" = /otc/demo/trade/manifest ]; then\n"
+            "  if [ \"$i\" -eq 185 ] && [ \"$7\" = /otc/demo/trade/manifest ] && [ \"$TEST_RECOVERING\" = 1 ]; then\n"
             "    state=RECOVERING\n"
             "  fi\n"
             "  printf 'P%03d|2|A|B|STRICT_QUORUM|%s\\n' \"$i\" \"$state\"\n"
@@ -139,13 +152,34 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
             "done\n"
         )
         fake_docker.chmod(0o700)
-        env = {**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}",
-               "OTC_ARCHIVE_ZOOKEEPER": "127.0.0.1:2181",
-               "OTC_ARCHIVE_NAMESPACE": "/otc/demo"}
-        result = self.run_archiver("--apply", env=env)
+        return {**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}",
+                "OTC_ARCHIVE_ZOOKEEPER": "127.0.0.1:2181",
+                "OTC_ARCHIVE_NAMESPACE": "/otc/demo"}
+
+    def test_recovering_partition_skips_archive(self):
+        env = self.fake_common()
+        result = self.run_archiver("--apply", env={**env, "TEST_RECOVERING": "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Skipped archive", result.stdout)
         self.assertTrue(all(img.exists() for img, _ in self.images.values()))
+
+    def test_missing_voter_or_current_poison_defers_even_with_all_ready(self):
+        env = self.fake_common()
+        result = self.run_archiver("--apply", env={**env, "TEST_TRADE_LEASES": "A"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Skipped archive", result.stdout)
+        with_notice = {**env, "TEST_TRADE_LEASES": "A, B, poison-P001-A"}
+        for epoch in (2, 1):
+            claim = f"OTC_COMMON_POISONED_PRIMARY_HANDOFF_V1|TradeSvr|P001|{epoch}|A|B|7|digest"
+            result = self.run_archiver("--apply", env={
+                **with_notice, "TEST_POISON_CLAIM": base64.b64encode(claim.encode()).decode(),
+            })
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if epoch == 2:
+                self.assertIn("Skipped archive", result.stdout)
+                self.assertTrue(all(img.exists() for img, _ in self.images.values()))
+            else:
+                self.assertIn("images=4", result.stdout)
 
 
 if __name__ == "__main__":

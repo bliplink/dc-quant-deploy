@@ -8,6 +8,7 @@ offline, decompress its .snapshot.gz and check the SHA-256 in that seal.
 """
 
 import argparse
+import base64
 import fcntl
 import gzip
 import hashlib
@@ -261,20 +262,44 @@ def common_ready(address, namespace):
     if not re.fullmatch(r"/otc/[A-Za-z0-9_.-]+", namespace):
         raise ValueError("expected the original Common namespace")
     partitions = {f"P{number:03d}" for number in range(256)}
+
+    def zoo(command, path):
+        return subprocess.check_output(
+            ["docker", "exec", "dc-saas-zookeeper", "zkCli.sh", "-server",
+             address, command, path],
+            stderr=subprocess.DEVNULL, text=True, timeout=12,
+        ).splitlines()
+
     for service in ("order", "trade"):
+        path = f"{namespace}/{service}"
         try:
-            output = subprocess.check_output(
-                ["docker", "exec", "dc-saas-zookeeper", "zkCli.sh", "-server",
-                 address, "get", f"{namespace}/{service}/manifest"],
-                stderr=subprocess.DEVNULL, text=True, timeout=12,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
-        assignments = [line.split("|") for line in output.splitlines()
-                       if re.match(r"^P[0-9]{3}\|", line)]
-        if (len(assignments) != len(partitions)
-                or {row[0] for row in assignments} != partitions
-                or any(len(row) < 6 or row[5] != "READY" for row in assignments)):
+            assignments = [line.split("|") for line in zoo("get", f"{path}/manifest")
+                           if re.match(r"^P[0-9]{3}\|", line)]
+            if (len(assignments) != len(partitions)
+                    or {row[0] for row in assignments} != partitions
+                    or any(len(row) < 6 or row[5] != "READY" for row in assignments)):
+                return False
+            leases, = (line[1:-1].split(", ") for line in zoo("ls", f"{path}/leases")
+                       if re.fullmatch(r"\[[A-Za-z0-9_., -]*\]", line))
+            owners = {node for row in assignments for node in row[2:4]}
+            if not owners.issubset(leases):
+                return False
+            notices = [(f"poison-{part}-{owner}", part, epoch, owner, replica)
+                       for part, epoch, owner, replica, *_ in assignments
+                       if f"poison-{part}-{owner}" in leases]
+            if len(notices) > 8:
+                return False
+            for notice, part, epoch, owner, replica in notices:
+                # Notices can outlive a successful return to the same owner.
+                # The archived snapshot job only uses them to defer background I/O.
+                claim, = (line.split("|", 1)[0] for line in zoo("get", f"{path}/leases/{notice}")
+                          if re.fullmatch(r"[A-Za-z0-9+/=]+\|[A-Za-z0-9+/=]+", line))
+                fields = base64.b64decode(claim, validate=True).decode("ascii").split("|")
+                if (len(fields) != 8 or fields[0] != "OTC_COMMON_POISONED_PRIMARY_HANDOFF_V1"
+                        or (fields[2], fields[4], fields[5]) != (part, owner, replica)
+                        or int(fields[3]) >= int(epoch)):
+                    return False
+        except (OSError, ValueError, subprocess.SubprocessError):
             return False
     return True
 
@@ -306,7 +331,7 @@ def main():
     namespace = os.environ.get("OTC_ARCHIVE_NAMESPACE")
     if args.apply:
         if (address or namespace) and not common_ready(address or "", namespace or ""):
-            print("Skipped archive while the Common partition census is incomplete or recovering")
+            print("Skipped archive while Common is recovering or its voter readiness could not be verified")
             return
         fd = os.open(args.root / ".otc-snapshot-archive.lock",
                      os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)

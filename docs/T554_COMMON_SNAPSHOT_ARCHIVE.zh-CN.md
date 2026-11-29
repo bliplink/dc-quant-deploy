@@ -25,7 +25,7 @@ sudo journalctl -u "opentradingcore-snapshot-archive@$volume.service" --no-pager
 
 任务每十分钟运行一次，每轮最多读取 4 GiB 原件，优先保证交易服务的 CPU 和磁盘调度。更换部署卷时，在新卷上启用定时器，并停用已退役卷的同名定时器。
 
-Mac Demo 在 `/etc/opentradingcore/snapshot-archive/<卷名>.conf` 配置 `OTC_ARCHIVE_ZOOKEEPER=127.0.0.1:<原端口>` 和 `OTC_ARCHIVE_NAMESPACE=/otc/<原命名空间>`。Order 或 Trade 的任何分区处于恢复中，当前一轮归档会跳过。当前主快照目录与恢复副本目录分离，旧版 `durableHandoff` 已关闭，因此原 Mac 可配置 `OTC_ARCHIVE_RETIRED_EPOCHS=true` 压缩已被本地较新指针替代的旧 Epoch 主快照。
+Mac Demo 在 `/etc/opentradingcore/snapshot-archive/<卷名>.conf` 配置 `OTC_ARCHIVE_ZOOKEEPER=127.0.0.1:<原端口>` 和 `OTC_ARCHIVE_NAMESPACE=/otc/<原命名空间>`。当分区进入恢复、主备租约缺失或现任主节点在当前 Epoch 被隔离时，该轮归档会跳过。更早 Epoch 残留的隔离通知允许归档继续。当前主快照目录与恢复副本目录分离，旧版 `durableHandoff` 已关闭，因此原 Mac 可配置 `OTC_ARCHIVE_RETIRED_EPOCHS=true` 压缩已被本地较新指针替代的旧 Epoch 主快照。
 
 原 Mac 的归档单元在专用 systemd drop-in 中启用了 I/O 统计，并将 Colima 数据盘上的归档进程限制为读取 20 MB/s、写入 8 MB/s。迁移时用 `findmnt` 和 `lsblk` 确认 Docker 数据卷所在设备，再设置 `IOReadBandwidthMax` 和 `IOWriteBandwidthMax`。
 
