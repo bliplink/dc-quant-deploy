@@ -41,7 +41,11 @@ test -z "$(docker ps -q)"
 test -n "$(docker ps -aq --filter name=t554-unrelated-perimeter)"
 test -z "$(docker ps -aq --filter "label=com.docker.compose.project=$generation" --filter label=com.docker.compose.service=api-docs)"
 docker volume ls --filter "label=otc.mac.demo.generation=$generation" --format '{{.Name}}' | sort | diff - "$private/volumes"
-"$wrapper" install "$INSTALL_RUN_ID" "$private/identity"
+if ! "$wrapper" install "$INSTALL_RUN_ID" "$private/identity"; then
+  docker ps -a --filter "label=com.docker.compose.project=$generation" --format '{{.Names}} {{.Status}}'
+  docker ps -a --filter "name=$generation-" --format '{{.Names}} {{.Status}}'
+  exit 1
+fi
 cmp "$receipt" "$private/updated.json"
 "$wrapper" resume
 printf '%s\n' 'API docs updated independently. Ten funded tenants were restored with the original volumes and image IDs.' >> "$GITHUB_STEP_SUMMARY"

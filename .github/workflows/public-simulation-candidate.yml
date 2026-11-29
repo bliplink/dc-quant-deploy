@@ -266,7 +266,8 @@ jobs:
             node "$PLAYWRIGHT_ROOT/cli.js" install chromium
             export PLAYWRIGHT_BUNDLED_CHROMIUM=true
           fi
-          python3 tests/verify-clean-simulation-tenants.py
+          revision="$(jq -er '.deploymentRevision | select(test("^[a-f0-9]{40}$"))' "$RUNNER_TEMP/t554-install/installation.json")"
+          python3 "$RUNNER_TEMP/t554-install.releases/$revision/deployment/tests/verify-clean-simulation-tenants.py"
 
   package-installer:
     name: Package accepted one-command installer

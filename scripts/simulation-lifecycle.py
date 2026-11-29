@@ -216,7 +216,7 @@ class Installation:
             simulation.wait_marker(name, f"COMMON_GATEWAY_DISCOVERY_CERTIFIED service={service} node={service}{slot.upper()}",
                                    since=row["State"]["StartedAt"])
         print(f"{self.generation} four original voters registered through Common", flush=True)
-        self.compose_up(*simulation.APPS)
+        self.compose_up(*simulation.APPS, wait=False)
         until = time.monotonic() + 480
         while True:
             try:
