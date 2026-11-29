@@ -262,11 +262,11 @@ def common_ready(address, namespace):
     if not re.fullmatch(r"/otc/[A-Za-z0-9_.-]+", namespace):
         raise ValueError("expected the original Common namespace")
     partitions = {f"P{number:03d}" for number in range(256)}
+    cli = ["dc-saas-zookeeper", "zkCli.sh", "-server", address]
 
     def zoo(command, path):
         return subprocess.check_output(
-            ["docker", "exec", "dc-saas-zookeeper", "zkCli.sh", "-server",
-             address, command, path],
+            ["docker", "exec", *cli, command, path],
             stderr=subprocess.DEVNULL, text=True, timeout=12,
         ).splitlines()
 
@@ -287,17 +287,25 @@ def common_ready(address, namespace):
             notices = [(f"poison-{part}-{owner}", part, epoch, owner, replica)
                        for part, epoch, owner, replica, *_ in assignments
                        if f"poison-{part}-{owner}" in leases]
-            if len(notices) > 8:
+            if not notices:
+                continue
+            commands = "".join(f"get {path}/leases/{notice}\n" for notice, *_ in notices)
+            output = subprocess.check_output(
+                ["docker", "exec", "-i", *cli], input=commands + "quit\n",
+                stderr=subprocess.DEVNULL, text=True, timeout=12,
+            )
+            claims = [line.split("|", 1)[0] for line in output.splitlines()
+                      if re.fullmatch(r"[A-Za-z0-9+/=]+\|[A-Za-z0-9+/=]+", line)]
+            if len(claims) != len(notices):
                 return False
-            for notice, part, epoch, owner, replica in notices:
+            for (_, part, epoch, owner, replica), claim in zip(notices, claims):
                 # Notices can outlive a successful return to the same owner.
                 # The archived snapshot job only uses them to defer background I/O.
-                claim, = (line.split("|", 1)[0] for line in zoo("get", f"{path}/leases/{notice}")
-                          if re.fullmatch(r"[A-Za-z0-9+/=]+\|[A-Za-z0-9+/=]+", line))
                 fields = base64.b64decode(claim, validate=True).decode("ascii").split("|")
                 if (len(fields) != 8 or fields[0] != "OTC_COMMON_POISONED_PRIMARY_HANDOFF_V1"
+                        or fields[1] != service.capitalize() + "Svr"
                         or (fields[2], fields[4], fields[5]) != (part, owner, replica)
-                        or int(fields[3]) >= int(epoch)):
+                        or not 0 < int(fields[3]) < int(epoch)):
                     return False
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
