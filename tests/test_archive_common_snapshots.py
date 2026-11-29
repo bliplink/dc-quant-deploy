@@ -86,6 +86,44 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
         self.assertTrue(all(img.exists() for img, _ in self.images.values()))
         self.assertIn("pinned Common snapshot hash mismatch", result.stderr)
 
+    def test_retired_primary_epoch_requires_explicit_opt_in(self):
+        retired, retired_bytes = self.make_image(1, 50)
+        later, _ = self.make_image(3, 1)
+        self.assertIn("images=4", self.run_archiver().stdout)
+        result = self.run_archiver("--archive-retired-epochs", "--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(retired.exists())
+        self.assertEqual(gzip.decompress(retired.with_suffix(".snapshot.gz").read_bytes()),
+                         retired_bytes)
+        self.assertTrue(later.exists())
+        self.assertTrue(all(self.images[seq][0].exists() for seq in (5, 6, 7)))
+
+    def test_expires_only_superseded_cold_copies_after_retention(self):
+        retired, _ = self.make_image(1, 10)
+        self.assertEqual(self.run_archiver("--archive-retired-epochs", "--apply").returncode, 0)
+        old_archive = retired.with_suffix(".snapshot.gz")
+        now = time.time()
+        os.utime(old_archive, (now - 49 * 3600,) * 2)
+        recent_archive = self.images[1][0].with_suffix(".snapshot.gz")
+        os.utime(recent_archive, (now - 47 * 3600,) * 2)
+        pinned, payload = self.images[7]
+        pinned_copy = pinned.with_suffix(".snapshot.gz")
+        pinned_copy.write_bytes(gzip.compress(payload))
+        os.utime(pinned_copy, (now - 49 * 3600,) * 2)
+        result = self.run_archiver("--retention-hours", "48")
+        self.assertIn("expired_archives=1", result.stdout)
+        self.assertTrue(old_archive.exists())
+
+        result = self.run_archiver("--retention-hours", "48", "--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("expired_archives=1", result.stdout)
+        self.assertFalse(old_archive.exists())
+        self.assertTrue(retired.with_suffix(".properties").exists())
+        self.assertTrue(recent_archive.exists())
+        self.assertTrue(pinned_copy.exists())
+        self.assertEqual(pinned.read_bytes(), payload)
+        self.assertIn("expired_archives=0", self.run_archiver("--retention-hours", "48", "--apply").stdout)
+
     def test_recovering_partition_skips_archive(self):
         fake_docker = self.root / "docker"
         fake_docker.write_text(

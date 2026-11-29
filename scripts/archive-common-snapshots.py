@@ -21,6 +21,7 @@ import time
 
 
 IMAGE = re.compile(r"e([1-9][0-9]*)-s([1-9][0-9]*)-([a-f0-9]{64})\.snapshot")
+ARCHIVE = re.compile(IMAGE.pattern + r"\.gz")
 PARTITION = re.compile(r"P[0-9]{3}")
 PIN = re.compile(rb"opaque-v2\n([1-9][0-9]*)\n([1-9][0-9]*)\n([a-f0-9]{64})\n")
 CHUNK = 1 << 20
@@ -96,7 +97,7 @@ def identity(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def archive_image(image, epoch, sequence, digest):
+def archive_image(image, epoch, sequence, digest, include_retired):
     seal = verify_seal(image, epoch, sequence, digest)
     destination = image.with_suffix(".snapshot.gz")
     directory_fd = os.open(image.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -128,10 +129,9 @@ def archive_image(image, epoch, sequence, digest):
                 os.fsync(directory_fd)
             finally:
                 os.unlink(temporary)
-            # A pin can advance while compression runs. Never follow it into
-            # a different epoch or move an image that is currently selected.
-            pin_epoch, pin_sequence = read_pin(image.parent)
-            if pin_epoch != epoch or pin_sequence <= sequence:
+            # Recheck the pin after compression, before releasing the source.
+            pin = read_pin(image.parent)
+            if not superseded(epoch, sequence, pin, include_retired):
                 return 0
             if (identity(image.lstat()) != identity(info)
                     or verify_seal(image, epoch, sequence, digest) != seal):
@@ -144,8 +144,12 @@ def archive_image(image, epoch, sequence, digest):
         os.close(directory_fd)
 
 
-def candidates(directory, cutoff, apply):
-    epoch, current = read_pin(directory, verify=apply)
+def superseded(epoch, sequence, pin, include_retired):
+    return (epoch, sequence) < pin and (epoch == pin[0] or include_retired)
+
+
+def candidates(directory, cutoff, apply, include_retired):
+    pin = read_pin(directory, verify=apply)
     images = []
     sequences = set()
     for image in directory.iterdir():
@@ -155,22 +159,63 @@ def candidates(directory, cutoff, apply):
             if stat.S_ISREG(image.lstat().st_mode):
                 image.unlink()
         match = IMAGE.fullmatch(image.name)
-        if match and int(match[1]) == epoch and int(match[2]) < current:
-            sequence = int(match[2])
-            if sequence in sequences:
-                raise ValueError(f"ambiguous Common snapshot sequence: {directory} {sequence}")
-            sequences.add(sequence)
-            images.append((sequence, image, match[3]))
+        if match:
+            key = int(match[1]), int(match[2])
+            if not superseded(*key, pin, include_retired):
+                continue
+            if key in sequences:
+                raise ValueError(f"ambiguous Common snapshot coordinate: {directory} {key}")
+            sequences.add(key)
+            images.append((key, image, match[3]))
     # Retain two previous plaintext snapshots even on low-traffic shards.
     images.sort(reverse=True)
-    for sequence, image, digest in reversed(images[2:]):
+    for (epoch, sequence), image, digest in reversed(images[2:]):
         info = image.lstat()
         if stat.S_ISREG(info.st_mode) and info.st_mtime <= cutoff:
             yield image, epoch, sequence, digest, info.st_size
 
 
-def archive(root, apply, limit, cutoff):
-    count = source_bytes = saved = 0
+def expire_archives(directory, cutoff, apply):
+    """The primary recovery catalog selects plaintext. Expire only the
+    superseded cold copy and leave its seal and every raw image in place."""
+    expired = 0
+    released = 0
+    pin = None
+    for archived in directory.iterdir():
+        match = ARCHIVE.fullmatch(archived.name)
+        if not match:
+            continue
+        info = archived.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mtime > cutoff:
+            continue
+        image = archived.with_suffix("")
+        if os.path.lexists(image):
+            continue
+        if pin is None:
+            pin = read_pin(directory, verify=apply)
+        epoch, sequence = int(match[1]), int(match[2])
+        if not superseded(epoch, sequence, pin, include_retired=True):
+            continue
+        verify_seal(image, epoch, sequence, match[3])
+        if apply:
+            if (identity(archived.lstat()) != identity(info) or os.path.lexists(image)
+                    or not superseded(epoch, sequence, read_pin(directory), include_retired=True)):
+                continue
+            archived.unlink()
+        expired += 1
+        released += info.st_blocks * 512
+    if apply and expired:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return expired, released
+
+
+def archive(root, apply, limit, cutoff, expiry_cutoff, include_retired):
+    count = source_bytes = saved = expired = expired_bytes = 0
+    budget_exhausted = False
     report_at = 4 << 30
     for service in ("OrderSvr", "TradeSvr"):
         for suffix in ("A", "B"):
@@ -186,12 +231,19 @@ def archive(root, apply, limit, cutoff):
                     raise ValueError(f"unsafe Common partition path: {directory}")
                 if not (directory / "opaque-v2-current.pin").exists():
                     continue
-                for image, epoch, sequence, digest, size in candidates(directory, cutoff, apply):
+                if expiry_cutoff is not None:
+                    removed, released = expire_archives(directory, expiry_cutoff, apply)
+                    expired += removed
+                    expired_bytes += released
+                if budget_exhausted:
+                    continue
+                for image, epoch, sequence, digest, size in candidates(directory, cutoff, apply, include_retired):
                     if limit and source_bytes + size > limit:
-                        return count, source_bytes, saved
+                        budget_exhausted = True
+                        break
                     source_bytes += size
                     if apply:
-                        released = archive_image(image, epoch, sequence, digest)
+                        released = archive_image(image, epoch, sequence, digest, include_retired)
                         if released == 0:
                             continue
                         saved += released
@@ -200,7 +252,7 @@ def archive(root, apply, limit, cutoff):
                         print(f"images={count} source_bytes={source_bytes} saved_bytes={saved}",
                               flush=True)
                         report_at = source_bytes + (4 << 30)
-    return count, source_bytes, saved
+    return count, source_bytes, saved, expired, expired_bytes
 
 
 def common_ready(address, namespace):
@@ -233,12 +285,23 @@ def main():
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--max-source-bytes", type=int, default=0)
     parser.add_argument("--minimum-age-hours", type=int, default=1)
+    parser.add_argument("--retention-hours", type=int,
+                        help="expire superseded compressed copies after at least this many hours")
+    parser.add_argument("--archive-retired-epochs", action="store_true",
+                        default=os.environ.get("OTC_ARCHIVE_RETIRED_EPOCHS") == "true",
+                        help="also compress older epochs in the dedicated primary snapshot catalog")
     args = parser.parse_args()
     if (not args.root.is_absolute() or args.root.resolve() != args.root
             or not args.root.is_dir() or args.max_source_bytes < 0
             or args.minimum_age_hours < 1):
         parser.error("use an absolute Common volume root, a nonnegative budget and an age of at least one hour")
-    cutoff = time.time() - args.minimum_age_hours * 3600
+    if args.retention_hours is not None and args.retention_hours < 48:
+        parser.error("keep compressed snapshots for at least 48 hours")
+    now = time.time()
+    cutoff = now - args.minimum_age_hours * 3600
+    expiry_cutoff = None if args.retention_hours is None else now - args.retention_hours * 3600
+    archive_args = (args.root, args.apply, args.max_source_bytes, cutoff,
+                    expiry_cutoff, args.archive_retired_epochs)
     address = os.environ.get("OTC_ARCHIVE_ZOOKEEPER")
     namespace = os.environ.get("OTC_ARCHIVE_NAMESPACE")
     if args.apply:
@@ -249,10 +312,12 @@ def main():
                      os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            count, source_bytes, saved = archive(args.root, True, args.max_source_bytes, cutoff)
+            result = archive(*archive_args)
     else:
-        count, source_bytes, saved = archive(args.root, False, args.max_source_bytes, cutoff)
-    print(f"apply={args.apply} images={count} source_bytes={source_bytes} saved_bytes={saved}")
+        result = archive(*archive_args)
+    count, source_bytes, saved, expired, expired_bytes = result
+    print(f"apply={args.apply} images={count} source_bytes={source_bytes} saved_bytes={saved} "
+          f"expired_archives={expired} expired_bytes={expired_bytes}")
 
 
 if __name__ == "__main__":

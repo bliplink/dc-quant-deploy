@@ -2,9 +2,9 @@
 
 适用于使用 Common opaque-v2 快照的 Order 和 Trade。归档任务部署在持有 Docker 数据卷的 Linux 主机上。Mac Demo 在原 Colima 虚拟机内运行该任务。
 
-任务仅压缩各主节点快照目录中同一 Epoch 内已被当前指针替代的快照。当前指针对应的文件、之前两份快照以及最近一小时生成的文件均保留原样。副本快照、恢复阶段证据、WAL 和提交索引由 Common 原流程管理。
+任务压缩主节点快照目录中已被当前指针替代的快照。当前指针对应的文件、之前两份原快照以及最近一小时生成的文件均保留原样。副本快照、恢复阶段证据、WAL 和提交索引由 Common 原流程管理。
 
-任务核对原文件、封存元数据和解压后的 SHA-256，持久化压缩件后才释放原快照。原封存元数据保留在原目录。若在写完压缩件后中断，下一次运行会重新核验压缩件后继续。归档文件的 SHA-256 以解压后的原始字节为准。
+任务核对原文件、封存元数据和解压后的 SHA-256，持久化压缩件后才释放原快照。原封存元数据保留在原目录。若在写完压缩件后中断，下一次运行会重新核验压缩件后继续。归档文件的 SHA-256 以解压后的原始字节为准。压缩件在本机保留至少 48 小时，过期后仅在较新的主快照指针和原封存元数据仍可核对时清理压缩件。
 
 ## 在 Docker 数据卷所在 Linux 主机启用
 
@@ -25,10 +25,10 @@ sudo journalctl -u "opentradingcore-snapshot-archive@$volume.service" --no-pager
 
 任务每十分钟运行一次，每轮最多读取 4 GiB 原件，优先保证交易服务的 CPU 和磁盘调度。更换部署卷时，在新卷上启用定时器，并停用已退役卷的同名定时器。
 
-Mac Demo 在 `/etc/opentradingcore/snapshot-archive/<卷名>.conf` 配置 `OTC_ARCHIVE_ZOOKEEPER=127.0.0.1:<原端口>` 和 `OTC_ARCHIVE_NAMESPACE=/otc/<原命名空间>`。Order 或 Trade 的任何分区处于恢复中，当前一轮归档会跳过。
+Mac Demo 在 `/etc/opentradingcore/snapshot-archive/<卷名>.conf` 配置 `OTC_ARCHIVE_ZOOKEEPER=127.0.0.1:<原端口>` 和 `OTC_ARCHIVE_NAMESPACE=/otc/<原命名空间>`。Order 或 Trade 的任何分区处于恢复中，当前一轮归档会跳过。当前主快照目录与恢复副本目录分离，旧版 `durableHandoff` 已关闭，因此原 Mac 可配置 `OTC_ARCHIVE_RETIRED_EPOCHS=true` 压缩已被本地较新指针替代的旧 Epoch 主快照。
 
 ## 核验或恢复一份归档
 
 先在独立目录解压。计算解压文件的 SHA-256 并与原 `.properties` 的 `sha256` 核对。若要将其用于恢复，继续走 Common 对原 Epoch、原提交水位和快照的核验流程。
 
-此任务保留压缩件。Common WAL 和提交索引的自动封存与容量回收，需要接通运行时的日志切段、主备恢复边界和消费者水位。
+Common WAL 和提交索引的自动封存与容量回收，需要接通运行时的日志切段、主备恢复边界和消费者水位。
