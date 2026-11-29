@@ -9,13 +9,21 @@ on:
         description: Optional prior candidate run for installer-only diagnostics
         required: false
         type: string
+      lifecycle_install_run:
+        description: Accepted run for fresh installation and lifecycle verification
+        required: false
+        type: string
+      lifecycle_update_run:
+        description: Accepted run containing a different API docs image
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: github.event_name != 'workflow_dispatch' || inputs.candidate_run == ''
+    if: github.event_name != 'workflow_dispatch' || (inputs.candidate_run == '' && inputs.lifecycle_install_run == '')
     name: Candidate ${{ matrix.component }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -108,6 +116,7 @@ jobs:
 
   clean-control:
     name: Fresh infrastructure and control isolation (${{ matrix.runner }})
+    if: github.event_name != 'workflow_dispatch' || inputs.lifecycle_install_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -220,6 +229,44 @@ jobs:
           path: ${{ runner.temp }}/simulation-diagnostics.tar.gz.age
           if-no-files-found: ignore
           retention-days: 3
+
+  service-lifecycle:
+    name: Service lifecycle (${{ matrix.runner }})
+    if: github.event_name == 'workflow_dispatch' && inputs.lifecycle_install_run != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install image verification tools
+        run: |
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y --no-install-recommends age skopeo
+      - name: Verify commands and preservation of the original data
+        env:
+          SIMULATION_ACCEPTANCE_AGE_KEY: ${{ secrets.SIMULATION_ACCEPTANCE_AGE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          INSTALL_RUN_ID: ${{ inputs.lifecycle_install_run }}
+          UPDATE_RUN_ID: ${{ inputs.lifecycle_update_run }}
+          SIMULATION_STATE_DIR: ${{ runner.temp }}/t554-install
+        run: bash tests/verify-simulation-lifecycle.sh
+      - name: Verify customer trades through the original tenant accounts
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --ignore-scripts playwright@1.58.2
+          export PLAYWRIGHT_ROOT="$RUNNER_TEMP/browser/node_modules/playwright"
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+            node "$PLAYWRIGHT_ROOT/cli.js" install chromium
+            export PLAYWRIGHT_BUNDLED_CHROMIUM=true
+          fi
+          python3 tests/verify-clean-simulation-tenants.py
 
   package-installer:
     name: Package accepted one-command installer

@@ -60,14 +60,16 @@ def inventory(generation):
     return result
 
 
-def import_bundle(bundle, digest):
+def import_bundle(bundle, digest, components=None):
     manifest = bundle / "simulation-images.json"
     data = manifest.read_bytes()
     if not re.fullmatch("[a-f0-9]{64}", digest) or hashlib.sha256(data).hexdigest() != digest:
         raise RuntimeError("Image manifest checksum differs from the supplied release checksum")
     lock = json.loads(data)
     kinds = set(simulation.APPS.values()) | {"order", "trade"}
-    if lock["deploymentRevision"] != call("git", "-C", str(SCRIPTS.parent), "rev-parse", "HEAD") or set(lock["images"]) != kinds:
+    deployment = SCRIPTS.parent if components is None else bundle / "deployment"
+    git = ("git", "-C", str(deployment))
+    if lock["deploymentRevision"] != call(*git, "rev-parse", "HEAD") or set(lock["images"]) != kinds:
         raise RuntimeError("Image bundle does not match the deployment checkout")
     if not shutil.which("skopeo"):
         raise RuntimeError("Install skopeo to import the OCI image bundle")
@@ -80,8 +82,11 @@ def import_bundle(bundle, digest):
     platform = call("docker", "version", "-f", "{{.Server.Arch}}")
     if platform not in {"amd64", "arm64"}:
         raise ValueError("Unsupported Docker engine architecture")
-    for kind in sorted(kinds):
-        pin = call("git", "-C", str(SCRIPTS.parent), "rev-parse", "HEAD:sources/" + kind)
+    references = {}
+    for kind in sorted(components if components is not None else kinds):
+        pin = call(*git, "rev-parse", "HEAD:sources/" + kind)
+        if not re.fullmatch("[a-f0-9]{40}", pin):
+            raise ValueError(f"Invalid source revision for {kind}")
         archive = bundle / f"{kind}-{pin}.oci.tar"
         expected = lock["images"][kind]
         if not re.fullmatch("[a-f0-9]{64}", expected):
@@ -93,8 +98,12 @@ def import_bundle(bundle, digest):
         if checksum.hexdigest() != expected:
             raise RuntimeError(f"Damaged {kind} archive")
         subprocess.run([sys.executable, str(SCRIPTS / "verify-simulation-oci.py"), str(archive), pin], check=True)
+        tag = pin if components is None else expected
+        ref = f"otc-simulation/{kind}:{tag}"
         subprocess.run(["skopeo", "--override-os", "linux", "--override-arch", platform, "copy", "--dest-daemon-host", endpoint,
-                        "oci-archive:" + str(archive), f"docker-daemon:otc-simulation/{kind}:{pin}"], check=True)
+                        "oci-archive:" + str(archive), f"docker-daemon:{ref}"], check=True)
+        references[kind] = ref
+    return references
 
 
 def main():
@@ -166,6 +175,11 @@ def write_receipt(path, state):
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def finish_tenants(base, state):

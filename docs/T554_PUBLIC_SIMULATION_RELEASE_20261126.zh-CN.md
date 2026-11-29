@@ -169,3 +169,20 @@ sudo bash OpenTradingCore-install.run
 ```
 
 默认状态目录为 `/var/lib/opentradingcore/simulation`，解包的固定版部署文件保存在相邻的 `simulation.releases`。再次运行同一文件会核验原实例和十个做市账户。更新版本应先另行验收升级或数据迁移。目标机只收到安装文件。
+
+### 分服务安装、更新与卸载
+
+各服务使用各自的源码提交构建镜像。Order、Trade、行情和网关各有独立镜像，共用已通过故障恢复验收的 Common JAR。部署脚本以双架构通过验收的 GitHub Actions 运行号选择镜像，逐个下载并核对清单。
+
+在 Ubuntu 24.04 新机检出发布分支，在有权限访问该运行制品的账户下运行下列命令。`RUN_ID` 为已验收的运行号，`OWNER_IDENTITY` 为该批加密镜像的解密身份文件。首次安装自动补齐 Docker 和依赖，使用空 Docker 引擎。默认状态目录为 `~/.opentradingcore/simulation`，以 root 运行时为 `/var/lib/opentradingcore/simulation`。可通过 `SIMULATION_STATE_DIR` 指定私有目录。解密身份只留在发布机时，使用上面的完整交付目录。
+
+```sh
+./scripts/simulation-release.sh install "$RUN_ID" "$OWNER_IDENTITY"
+./scripts/simulation-release.sh update "$NEXT_RUN_ID" "$OWNER_IDENTITY" api-docs
+./scripts/simulation-release.sh uninstall
+./scripts/simulation-release.sh resume
+```
+
+在线更新可一次指定一个或多个前端服务。可选项为 `api-docs`、`platform-web`、`public-web`、`tenant-web`、`trade-web`。只拉取这些组件的镜像，启动后核对健康、现役 Common 分区与十租户报价。镜像切换未完成时保留原配置供恢复。Order、Trade 及其他后端的跨版本原卷更新仍需独立升级验收。
+
+卸载移除应用容器，停用并保留当前数据库和 Common 原容器、卷与配置。运行 `resume` 或再次 `install` 使用原库恢复服务与租户。主站和交易页在卸载时下线。命令只处理安装凭据标识的单个部署代次。
