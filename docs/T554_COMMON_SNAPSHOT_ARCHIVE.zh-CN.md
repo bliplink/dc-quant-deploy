@@ -29,6 +29,10 @@ Mac Demo 在 `/etc/opentradingcore/snapshot-archive/<卷名>.conf` 配置 `OTC_A
 
 原 Mac 的归档单元在专用 systemd drop-in 中启用了 I/O 统计，并将 Colima 数据盘上的归档进程限制为读取 20 MB/s、写入 8 MB/s。迁移时用 `findmnt` 和 `lsblk` 确认 Docker 数据卷所在设备，再设置 `IOReadBandwidthMax` 和 `IOWriteBandwidthMax`。
 
+可以用 `--service order` 或 `--service trade` 预览单服务积压。在需要进行受限批次时，带 `--apply --service` 的调用必须提供原 ZooKeeper 地址和命名空间，脚本会核查指定服务的写租约及分区状态。它与常规批次共用原卷的排他锁，只访问指定服务的主快照目录。
+
+原 Mac 的单服务试跑读取约 94.7 MiB，压缩四份 Order 旧主快照，释放约 82.7 MiB。解压抽查的 SHA-256 与原封存一致。试跑采用读取 2 MB/s、写入 0.75 MB/s 和 25% CPU 配额，常规归档定时器继续执行全量健康检查。
+
 ## 核验或恢复一份归档
 
 先在独立目录解压。计算解压文件的 SHA-256 并与原 `.properties` 的 `sha256` 核对。若要将其用于恢复，继续走 Common 对原 Epoch、原提交水位和快照的核验流程。

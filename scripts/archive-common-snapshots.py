@@ -26,6 +26,7 @@ ARCHIVE = re.compile(IMAGE.pattern + r"\.gz")
 PARTITION = re.compile(r"P[0-9]{3}")
 PIN = re.compile(rb"opaque-v2\n([1-9][0-9]*)\n([1-9][0-9]*)\n([a-f0-9]{64})\n")
 CHUNK = 1 << 20
+SERVICES = {"order": "OrderSvr", "trade": "TradeSvr"}
 
 
 def open_regular(path):
@@ -214,11 +215,12 @@ def expire_archives(directory, cutoff, apply):
     return expired, released
 
 
-def archive(root, apply, limit, cutoff, expiry_cutoff, include_retired, ready=None):
+def archive(root, apply, limit, cutoff, expiry_cutoff, include_retired, ready=None, services=SERVICES):
     count = source_bytes = saved = expired = expired_bytes = 0
     budget_exhausted = False
     report_at = 4 << 30
-    for service in ("OrderSvr", "TradeSvr"):
+    for name in services:
+        service = SERVICES[name]
         for suffix in ("A", "B"):
             snapshots = root / service / (service + suffix) / "snapshots"
             if not snapshots.is_dir():
@@ -262,7 +264,7 @@ def archive(root, apply, limit, cutoff, expiry_cutoff, include_retired, ready=No
     return count, source_bytes, saved, expired, expired_bytes
 
 
-def common_ready(address, namespace):
+def common_ready(address, namespace, services=SERVICES):
     if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", address):
         raise ValueError("expected the original local ZooKeeper address")
     if not re.fullmatch(r"/otc/[A-Za-z0-9_.-]+", namespace):
@@ -276,7 +278,7 @@ def common_ready(address, namespace):
             stderr=subprocess.DEVNULL, text=True, timeout=12,
         ).splitlines()
 
-    for service in ("order", "trade"):
+    for service in services:
         path = f"{namespace}/{service}"
         try:
             assignments = [line.split("|") for line in zoo("get", f"{path}/manifest")
@@ -322,6 +324,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="the Common volume root")
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--service", choices=SERVICES, help="limit this batch and its readiness check to one service")
     parser.add_argument("--max-source-bytes", type=int, default=0)
     parser.add_argument("--minimum-age-hours", type=int, default=1)
     parser.add_argument("--retention-hours", type=int,
@@ -343,6 +346,9 @@ def main():
                     expiry_cutoff, args.archive_retired_epochs)
     address = os.environ.get("OTC_ARCHIVE_ZOOKEEPER")
     namespace = os.environ.get("OTC_ARCHIVE_NAMESPACE")
+    services = (args.service,) if args.service else SERVICES
+    if args.apply and args.service and not (address and namespace):
+        parser.error("a service-scoped archive requires its original Common voter readiness check")
     if args.apply:
         next_check = 0.0
         last_ready = False
@@ -350,7 +356,7 @@ def main():
         def check_voters():
             nonlocal next_check, last_ready
             if time.monotonic() >= next_check:
-                last_ready = common_ready(address or "", namespace or "")
+                last_ready = common_ready(address or "", namespace or "", services)
                 next_check = time.monotonic() + 60
             return last_ready
 
@@ -362,9 +368,9 @@ def main():
                      os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = archive(*archive_args, ready=ready)
+            result = archive(*archive_args, ready=ready, services=services)
     else:
-        result = archive(*archive_args)
+        result = archive(*archive_args, services=services)
     count, source_bytes, saved, expired, expired_bytes = result
     print(f"apply={args.apply} images={count} source_bytes={source_bytes} saved_bytes={saved} "
           f"expired_archives={expired} expired_bytes={expired_bytes}")

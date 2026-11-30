@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -167,6 +168,33 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Skipped archive", result.stdout)
         self.assertTrue(all(img.exists() for img, _ in self.images.values()))
+
+    def test_scoped_archive_verifies_and_touches_only_the_selected_service(self):
+        trade = self.root / "TradeSvr/TradeSvrA/snapshots/P001"
+        shutil.copytree(self.partition, trade)
+        env = {**self.fake_common(), "TEST_RECOVERING": "1"}
+        result = self.run_archiver("--apply", "--service", "trade", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Skipped archive", result.stdout)
+
+        result = self.run_archiver("--apply", "--service", "order", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("images=4", result.stdout)
+        for seq, (image, payload) in self.images.items():
+            if seq < 5:
+                self.assertFalse(image.exists())
+                self.assertEqual(gzip.decompress(image.with_suffix(".snapshot.gz").read_bytes()), payload)
+            else:
+                self.assertTrue(image.exists())
+            self.assertEqual((trade / image.name).read_bytes(), payload)
+
+    def test_scoped_apply_requires_readiness_configuration(self):
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("OTC_ARCHIVE_")}
+        result = self.run_archiver("--apply", "--service", "order", env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires its original Common voter readiness check", result.stderr)
+        self.assertTrue(all(image.exists() for image, _ in self.images.values()))
 
     def test_missing_voter_or_current_poison_defers_even_with_all_ready(self):
         env = self.fake_common()
