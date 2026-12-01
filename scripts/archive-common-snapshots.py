@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -215,10 +216,7 @@ def expire_archives(directory, cutoff, apply):
     return expired, released
 
 
-def archive(root, apply, limit, cutoff, expiry_cutoff, include_retired, ready=None, services=SERVICES):
-    count = source_bytes = saved = expired = expired_bytes = 0
-    budget_exhausted = False
-    report_at = 4 << 30
+def primary_partitions(root, services):
     for name in services:
         service = SERVICES[name]
         for suffix in ("A", "B"):
@@ -234,37 +232,49 @@ def archive(root, apply, limit, cutoff, expiry_cutoff, include_retired, ready=No
                     raise ValueError(f"unsafe Common partition path: {directory}")
                 if not (directory / "opaque-v2-current.pin").exists():
                     continue
-                if ready is not None and not ready():
-                    print("Paused archive batch after Common stopped reporting verified voter readiness")
-                    return count, source_bytes, saved, expired, expired_bytes
-                if expiry_cutoff is not None:
-                    removed, released = expire_archives(directory, expiry_cutoff, apply)
-                    expired += removed
-                    expired_bytes += released
-                if budget_exhausted:
+                yield directory
+
+
+def expire_snapshots(root, cutoff, apply, services):
+    expired = released_bytes = 0
+    if cutoff is not None:
+        for directory in primary_partitions(root, services):
+            try:
+                count, size = expire_archives(directory, cutoff, apply)
+            except (OSError, ValueError) as error:
+                print(f"Could not complete expiry in {directory}: {error}", file=sys.stderr)
+                continue
+            expired += count
+            released_bytes += size
+    return expired, released_bytes
+
+
+def archive(root, apply, limit, cutoff, include_retired, ready=None, services=SERVICES):
+    count = source_bytes = saved = 0
+    report_at = 4 << 30
+    for directory in primary_partitions(root, services):
+        if ready is not None and not ready(directory.name):
+            continue
+        for image, epoch, sequence, digest, size in candidates(directory, cutoff, apply, include_retired):
+            if limit and source_bytes + size > limit:
+                return count, source_bytes, saved
+            if ready is not None and not ready(directory.name):
+                print(f"Paused archive for {directory.name} after its voter readiness changed")
+                break
+            source_bytes += size
+            if apply:
+                released = archive_image(image, epoch, sequence, digest, include_retired)
+                if released == 0:
                     continue
-                for image, epoch, sequence, digest, size in candidates(directory, cutoff, apply, include_retired):
-                    if limit and source_bytes + size > limit:
-                        budget_exhausted = True
-                        break
-                    if ready is not None and not ready():
-                        print("Paused archive batch after Common stopped reporting verified voter readiness")
-                        return count, source_bytes, saved, expired, expired_bytes
-                    source_bytes += size
-                    if apply:
-                        released = archive_image(image, epoch, sequence, digest, include_retired)
-                        if released == 0:
-                            continue
-                        saved += released
-                    count += 1
-                    if apply and source_bytes >= report_at:
-                        print(f"images={count} source_bytes={source_bytes} saved_bytes={saved}",
-                              flush=True)
-                        report_at = source_bytes + (4 << 30)
-    return count, source_bytes, saved, expired, expired_bytes
+                saved += released
+            count += 1
+            if apply and source_bytes >= report_at:
+                print(f"images={count} source_bytes={source_bytes} saved_bytes={saved}", flush=True)
+                report_at = source_bytes + (4 << 30)
+    return count, source_bytes, saved
 
 
-def common_ready(address, namespace, services=SERVICES):
+def ready_partitions(address, namespace, service):
     if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", address):
         raise ValueError("expected the original local ZooKeeper address")
     if not re.fullmatch(r"/otc/[A-Za-z0-9_.-]+", namespace):
@@ -278,46 +288,47 @@ def common_ready(address, namespace, services=SERVICES):
             stderr=subprocess.DEVNULL, text=True, timeout=12,
         ).splitlines()
 
-    for service in services:
-        path = f"{namespace}/{service}"
-        try:
-            assignments = [line.split("|") for line in zoo("get", f"{path}/manifest")
-                           if re.match(r"^P[0-9]{3}\|", line)]
-            if (len(assignments) != len(partitions)
-                    or {row[0] for row in assignments} != partitions
-                    or any(len(row) < 6 or row[5] != "READY" for row in assignments)):
-                return False
-            leases, = (line[1:-1].split(", ") for line in zoo("ls", f"{path}/leases")
-                       if re.fullmatch(r"\[[A-Za-z0-9_., -]*\]", line))
-            owners = {node for row in assignments for node in row[2:4]}
-            if not owners.issubset(leases):
-                return False
-            notices = [(f"poison-{part}-{owner}", part, epoch, owner, replica)
-                       for part, epoch, owner, replica, *_ in assignments
-                       if f"poison-{part}-{owner}" in leases]
-            if not notices:
-                continue
-            commands = "".join(f"get {path}/leases/{notice}\n" for notice, *_ in notices)
-            output = subprocess.check_output(
-                ["docker", "exec", "-i", *cli], input=commands + "quit\n",
-                stderr=subprocess.DEVNULL, text=True, timeout=12,
-            )
-            claims = [line.split("|", 1)[0] for line in output.splitlines()
-                      if re.fullmatch(r"[A-Za-z0-9+/=]+\|[A-Za-z0-9+/=]+", line)]
-            if len(claims) != len(notices):
-                return False
-            for (_, part, epoch, owner, replica), claim in zip(notices, claims):
-                # Notices can outlive a successful return to the same owner.
-                # The archived snapshot job only uses them to defer background I/O.
-                fields = base64.b64decode(claim, validate=True).decode("ascii").split("|")
-                if (len(fields) != 8 or fields[0] != "OTC_COMMON_POISONED_PRIMARY_HANDOFF_V1"
-                        or fields[1] != service.capitalize() + "Svr"
-                        or (fields[2], fields[4], fields[5]) != (part, owner, replica)
-                        or not 0 < int(fields[3]) < int(epoch)):
-                    return False
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return False
-    return True
+    path = f"{namespace}/{service}"
+    try:
+        assignments = [line.split("|") for line in zoo("get", f"{path}/manifest")
+                       if re.match(r"^P[0-9]{3}\|", line)]
+        if len(assignments) != len(partitions) or {row[0] for row in assignments} != partitions:
+            return set()
+        if any(len(row) < 6 or not re.fullmatch(r"[1-9][0-9]*", row[1]) or row[2] == row[3]
+               or any(not re.fullmatch(r"[A-Za-z0-9_.-]+", node) for node in row[2:4])
+               for row in assignments):
+            return set()
+        leases, = (line[1:-1].split(", ") for line in zoo("ls", f"{path}/leases")
+                   if re.fullmatch(r"\[[A-Za-z0-9_., -]*\]", line))
+        healthy = [row for row in assignments if row[4:6] == ["STRICT_QUORUM", "READY"]
+                   and row[2] in leases and row[3] in leases]
+        ready = {row[0] for row in healthy}
+        notices = [(f"poison-{part}-{owner}", part, epoch, owner, replica)
+                   for part, epoch, owner, replica, *_ in healthy
+                   if f"poison-{part}-{owner}" in leases]
+        if not notices:
+            return ready
+        commands = "".join(f"get {path}/leases/{notice}\n" for notice, *_ in notices)
+        output = subprocess.check_output(
+            ["docker", "exec", "-i", *cli], input=commands + "quit\n",
+            stderr=subprocess.DEVNULL, text=True, timeout=12,
+        )
+        claims = [line.split("|", 1)[0] for line in output.splitlines()
+                  if re.fullmatch(r"[A-Za-z0-9+/=]+\|[A-Za-z0-9+/=]+", line)]
+        if len(claims) != len(notices):
+            return ready - {part for _, part, *_ in notices}
+        for (_, part, epoch, owner, replica), claim in zip(notices, claims):
+            # An older notice can outlive a successful return. Only an exact
+            # older notice permits archiving this otherwise healthy partition.
+            fields = base64.b64decode(claim, validate=True).decode("ascii").split("|")
+            if (len(fields) != 8 or fields[0] != "OTC_COMMON_POISONED_PRIMARY_HANDOFF_V1"
+                    or fields[1] != SERVICES[service]
+                    or (fields[2], fields[4], fields[5]) != (part, owner, replica)
+                    or not 0 < int(fields[3]) < int(epoch)):
+                ready.discard(part)
+        return ready
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return set()
 
 
 def main():
@@ -342,35 +353,60 @@ def main():
     now = time.time()
     cutoff = now - args.minimum_age_hours * 3600
     expiry_cutoff = None if args.retention_hours is None else now - args.retention_hours * 3600
-    archive_args = (args.root, args.apply, args.max_source_bytes, cutoff,
-                    expiry_cutoff, args.archive_retired_epochs)
     address = os.environ.get("OTC_ARCHIVE_ZOOKEEPER")
     namespace = os.environ.get("OTC_ARCHIVE_NAMESPACE")
     services = (args.service,) if args.service else SERVICES
     if args.apply and args.service and not (address and namespace):
         parser.error("a service-scoped archive requires its original Common voter readiness check")
+
+    def run():
+        # Cold copies are outside the writer catalog. Their expiry has its own
+        # pin/seal proof and must still free space if Docker/ZooKeeper is down.
+        expired, expired_bytes = expire_snapshots(args.root, expiry_cutoff, args.apply, services)
+        if args.apply and expired:
+            print(f"Expired {expired} cold archives and released {expired_bytes} bytes", flush=True)
+        checks = {}
+        check_after = {}
+
+        def check_voters(service):
+            if time.monotonic() >= check_after.get(service, 0):
+                checks[service] = ready_partitions(address or "", namespace or "", service)
+                check_after[service] = time.monotonic() + 60
+            return checks[service]
+
+        require_health = args.apply and bool(address or namespace)
+        eligible = []
+        for service in services:
+            if require_health:
+                ready_count = len(check_voters(service))
+                if not ready_count:
+                    print(f"Skipped archive for {service} while its voter readiness could not be verified")
+                    continue
+                print(f"Archive for {service} can process {ready_count}/256 strict READY partitions")
+            eligible.append(service)
+        count = source_bytes = saved = 0
+        for index, service in enumerate(eligible):
+            remaining = args.max_source_bytes - source_bytes
+            if args.max_source_bytes and remaining <= 0:
+                break
+            limit = max(1, remaining // (len(eligible) - index)) if args.max_source_bytes else 0
+            ready = (lambda partition: partition in check_voters(service)) if require_health else None
+            items, size, recovered = archive(args.root, args.apply, limit, cutoff,
+                                             args.archive_retired_epochs, ready=ready,
+                                             services=(service,))
+            count += items
+            source_bytes += size
+            saved += recovered
+        return count, source_bytes, saved, expired, expired_bytes
+
     if args.apply:
-        next_check = 0.0
-        last_ready = False
-
-        def check_voters():
-            nonlocal next_check, last_ready
-            if time.monotonic() >= next_check:
-                last_ready = common_ready(address or "", namespace or "", services)
-                next_check = time.monotonic() + 60
-            return last_ready
-
-        ready = check_voters if address or namespace else None
-        if ready is not None and not ready():
-            print("Skipped archive while Common is recovering or its voter readiness could not be verified")
-            return
         fd = os.open(args.root / ".otc-snapshot-archive.lock",
                      os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            result = archive(*archive_args, ready=ready, services=services)
+            result = run()
     else:
-        result = archive(*archive_args, services=services)
+        result = run()
     count, source_bytes, saved, expired, expired_bytes = result
     print(f"apply={args.apply} images={count} source_bytes={source_bytes} saved_bytes={saved} "
           f"expired_archives={expired} expired_bytes={expired_bytes}")

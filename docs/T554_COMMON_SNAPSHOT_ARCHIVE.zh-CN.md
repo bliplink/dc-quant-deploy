@@ -25,13 +25,17 @@ sudo journalctl -u "opentradingcore-snapshot-archive@$volume.service" --no-pager
 
 任务每十分钟运行一次，每轮最多读取 4 GiB 原件，优先保证交易服务的 CPU 和磁盘调度。更换部署卷时，在新卷上启用定时器，并停用已退役卷的同名定时器。
 
-Mac Demo 在 `/etc/opentradingcore/snapshot-archive/<卷名>.conf` 配置 `OTC_ARCHIVE_ZOOKEEPER=127.0.0.1:<原端口>` 和 `OTC_ARCHIVE_NAMESPACE=/otc/<原命名空间>`。当分区进入恢复、主备租约缺失或现任主节点在当前 Epoch 被隔离时，该轮归档会跳过。运行中的批次约每分钟复核一次，在文件操作之间让行并报告已经完成的数量。更早 Epoch 残留的隔离通知允许归档继续。当前主快照目录与恢复副本目录分离，旧版 `durableHandoff` 已关闭，因此原 Mac 可配置 `OTC_ARCHIVE_RETIRED_EPOCHS=true` 压缩已被本地较新指针替代的旧 Epoch 主快照。
+Mac Demo 在 `/etc/opentradingcore/snapshot-archive/<卷名>.conf` 配置 `OTC_ARCHIVE_ZOOKEEPER=127.0.0.1:<原端口>` 和 `OTC_ARCHIVE_NAMESPACE=/otc/<原命名空间>`。每轮先在原卷排他锁内核验 48 小时保留期、更新的本地快照指针及原封存，再回收符合条件的冷压缩件。这个步骤可在 ZooKeeper 或 Docker 不可用时释放空间。
+
+生成新压缩件时分别核对 Order 和 Trade 的分区。只有严格双副本 READY、两侧租约可见、当前 Epoch 没有隔离通知的分区参与。恢复中的分区会让行，其他符合条件的分区继续。运行中的批次约每分钟复核一次。每个服务都可使用本轮分配的源文件读入额度。当前主快照目录与恢复副本目录分离，旧版 `durableHandoff` 已关闭，因此原 Mac 可配置 `OTC_ARCHIVE_RETIRED_EPOCHS=true` 压缩已被本地较新指针替代的旧 Epoch 主快照。
 
 原 Mac 的归档单元在专用 systemd drop-in 中启用了 I/O 统计，并将 Colima 数据盘上的归档进程限制为读取 20 MB/s、写入 8 MB/s。迁移时用 `findmnt` 和 `lsblk` 确认 Docker 数据卷所在设备，再设置 `IOReadBandwidthMax` 和 `IOWriteBandwidthMax`。
 
 可以用 `--service order` 或 `--service trade` 预览单服务积压。在需要进行受限批次时，带 `--apply --service` 的调用必须提供原 ZooKeeper 地址和命名空间，脚本会核查指定服务的写租约及分区状态。它与常规批次共用原卷的排他锁，只访问指定服务的主快照目录。
 
-原 Mac 的单服务试跑读取约 94.7 MiB，压缩四份 Order 旧主快照，释放约 82.7 MiB。解压抽查的 SHA-256 与原封存一致。试跑采用读取 2 MB/s、写入 0.75 MB/s 和 25% CPU 配额，常规归档定时器继续执行全量健康检查。
+原 Mac 的单服务试跑读取约 94.7 MiB，压缩四份 Order 旧主快照，释放约 82.7 MiB。解压抽查的 SHA-256 与原封存一致。试跑采用读取 2 MB/s、写入 0.75 MB/s 和 25% CPU 配额。
+
+2026 年 12 月 1 日，原 Mac 的 Colima 数据盘达到 100%，Docker 健康检查和部分容器启动报空间不足。旧归档任务在健康检查失败后同时跳过了压缩和到期回收。现场按原 48 小时规则回收了 9,856 份旧压缩件，释放约 15.2 GiB。运行中的主快照、WAL、提交索引和账本继续由各自的恢复流程管理。
 
 ## 核验或恢复一份归档
 

@@ -44,6 +44,13 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(SCRIPT), str(self.root), *args],
                               capture_output=True, text=True, env=env)
 
+    def trade_partition(self, name):
+        trade = self.root / "TradeSvr/TradeSvrA/snapshots" / name
+        shutil.copytree(self.partition, trade)
+        for seal in trade.glob("*.properties"):
+            seal.write_text(seal.read_text().replace("partition=P001\n", f"partition={name}\n"))
+        return trade
+
     def test_preserves_pin_two_previous_and_other_epochs(self):
         other, _ = self.make_image(1, 1)
         recent, _ = self.images[2]
@@ -131,6 +138,7 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
         fake_docker = self.root / "docker"
         fake_docker.write_text(
             "#!/bin/sh\n"
+            "if [ \"$TEST_ZK_UNAVAILABLE\" = 1 ]; then exit 1; fi\n"
             "if [ \"$2\" = -i ]; then\n"
             "  while read -r cmd path; do\n"
             "    if [ \"$cmd\" = get ] && [ \"$path\" = /otc/demo/trade/leases/poison-P001-A ]; then\n"
@@ -150,10 +158,14 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
             "i=0\n"
             "while [ \"$i\" -lt 256 ]; do\n"
             "  state=READY\n"
+            "  policy=STRICT_QUORUM\n"
             "  if [ \"$i\" -eq 185 ] && [ \"$7\" = /otc/demo/trade/manifest ] && [ \"$TEST_RECOVERING\" = 1 ]; then\n"
             "    state=RECOVERING\n"
             "  fi\n"
-            "  printf 'P%03d|2|A|B|STRICT_QUORUM|%s\\n' \"$i\" \"$state\"\n"
+            "  if [ \"$i\" -eq 185 ] && [ \"$7\" = /otc/demo/trade/manifest ] && [ \"$TEST_ASYNC\" = 1 ]; then\n"
+            "    policy=LOCAL_DURABLE_ASYNC\n"
+            "  fi\n"
+            "  printf 'P%03d|2|A|B|%s|%s\\n' \"$i\" \"$policy\" \"$state\"\n"
             "  i=$((i+1))\n"
             "done\n"
         )
@@ -162,20 +174,60 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
                 "OTC_ARCHIVE_ZOOKEEPER": "127.0.0.1:2181",
                 "OTC_ARCHIVE_NAMESPACE": "/otc/demo"}
 
-    def test_recovering_partition_skips_archive(self):
+    def test_recovering_partition_does_not_block_healthy_partitions_in_either_service(self):
+        recovering = self.trade_partition("P185")
+        healthy = self.trade_partition("P001")
         env = self.fake_common()
         result = self.run_archiver("--apply", env={**env, "TEST_RECOVERING": "1"})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Skipped archive", result.stdout)
-        self.assertTrue(all(img.exists() for img, _ in self.images.values()))
+        self.assertIn("images=8", result.stdout)
+        self.assertTrue(all((recovering / image.name).exists() for image, _ in self.images.values()))
+        first, _ = self.images[1]
+        self.assertFalse((healthy / first.name).exists())
+
+    def test_source_budget_allows_both_services_to_make_progress(self):
+        trade = self.trade_partition("P001")
+        first, payload = self.images[1]
+        result = self.run_archiver("--apply", "--max-source-bytes", str(len(payload) * 2))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"images=2 source_bytes={len(payload) * 2}", result.stdout)
+        self.assertFalse(first.exists())
+        self.assertFalse((trade / first.name).exists())
+        self.assertTrue(self.images[2][0].exists())
+
+    def test_async_ready_partition_keeps_its_plain_snapshots(self):
+        trade = self.trade_partition("P185")
+        env = {**self.fake_common(), "TEST_ASYNC": "1"}
+        result = self.run_archiver("--apply", "--service", "trade", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("images=0", result.stdout)
+        self.assertTrue(all((trade / image.name).exists() for image, _ in self.images.values()))
+
+    def test_expired_cold_copies_are_reclaimed_even_if_zookeeper_is_unavailable(self):
+        first, payload = self.images[1]
+        second, _ = self.images[2]
+        self.assertEqual(self.run_archiver("--apply").returncode, 0)
+        expired = first.with_suffix(".snapshot.gz")
+        recent = second.with_suffix(".snapshot.gz")
+        self.assertEqual(gzip.decompress(expired.read_bytes()), payload)
+        os.utime(expired, (time.time() - 49 * 3600,) * 2)
+        env = {**self.fake_common(), "TEST_ZK_UNAVAILABLE": "1"}
+        result = self.run_archiver("--apply", "--retention-hours", "48", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("expired_archives=1", result.stdout)
+        self.assertIn("images=0", result.stdout)
+        self.assertFalse(expired.exists())
+        self.assertTrue(first.with_suffix(".properties").exists())
+        self.assertTrue(recent.exists())
+        pin, _ = self.images[7]
+        self.assertTrue(pin.exists())
 
     def test_scoped_archive_verifies_and_touches_only_the_selected_service(self):
-        trade = self.root / "TradeSvr/TradeSvrA/snapshots/P001"
-        shutil.copytree(self.partition, trade)
+        trade = self.trade_partition("P185")
         env = {**self.fake_common(), "TEST_RECOVERING": "1"}
         result = self.run_archiver("--apply", "--service", "trade", env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Skipped archive", result.stdout)
+        self.assertIn("images=0", result.stdout)
 
         result = self.run_archiver("--apply", "--service", "order", env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -197,20 +249,21 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
         self.assertTrue(all(image.exists() for image, _ in self.images.values()))
 
     def test_missing_voter_or_current_poison_defers_even_with_all_ready(self):
+        trade = self.trade_partition("P001")
         env = self.fake_common()
-        result = self.run_archiver("--apply", env={**env, "TEST_TRADE_LEASES": "A"})
+        result = self.run_archiver("--apply", "--service", "trade", env={**env, "TEST_TRADE_LEASES": "A"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Skipped archive", result.stdout)
         with_notice = {**env, "TEST_TRADE_LEASES": "A, B, poison-P001-A"}
         for epoch in (2, 1):
             claim = f"OTC_COMMON_POISONED_PRIMARY_HANDOFF_V1|TradeSvr|P001|{epoch}|A|B|7|digest"
-            result = self.run_archiver("--apply", env={
+            result = self.run_archiver("--apply", "--service", "trade", env={
                 **with_notice, "TEST_POISON_CLAIM": base64.b64encode(claim.encode()).decode(),
             })
             self.assertEqual(result.returncode, 0, result.stderr)
             if epoch == 2:
-                self.assertIn("Skipped archive", result.stdout)
-                self.assertTrue(all(img.exists() for img, _ in self.images.values()))
+                self.assertIn("images=0", result.stdout)
+                self.assertTrue(all((trade / image.name).exists() for image, _ in self.images.values()))
             else:
                 self.assertIn("images=4", result.stdout)
 
@@ -218,8 +271,8 @@ class ArchiveCommonSnapshotsTest(unittest.TestCase):
         archiver = runpy.run_path(str(SCRIPT))
         health = iter((True, True, False))
         result = archiver["archive"](
-            self.root, True, 0, time.time() - 3600, None, False,
-            ready=lambda: next(health),
+            self.root, True, 0, time.time() - 3600, False,
+            ready=lambda _: next(health),
         )
         self.assertEqual(result[0], 1)
         first, payload = self.images[1]
