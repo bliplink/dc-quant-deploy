@@ -115,17 +115,22 @@ async function place(session,side,price,kind="Limit",options={}){
  await panel.getByRole('button',{name:action}).click();
  return orderReply(session,start);
 }
-async function observeTrade(session,expectedCount=1){
+async function observeTrade(session,expected=1){
  const {page}=session;
  await page.locator('.orderWrap').getByText('Trade History',{exact:true}).click({force:true});
- const row=page.locator('.orderWrap .ant-tabs-tabpane-active .ant-table-tbody tr').filter({hasText:'BTCUSDT'}).nth(expectedCount-1);
- if(!await row.waitFor({timeout:45000}).then(()=>true,()=>false)){
+ const rows=page.locator('.orderWrap .ant-tabs-tabpane-active .ant-table-tbody');
+ const matches=Array.isArray(expected)
+   ? expected.map(id=>rows.locator('tr[data-row-key='+JSON.stringify(id)+']'))
+   : [rows.locator('tr').filter({hasText:'BTCUSDT'}).nth(expected-1)];
+ const visible=async timeout=>(await Promise.all(matches.map(row=>
+   row.waitFor({timeout}).then(()=>true,()=>false)))).every(Boolean);
+ if(!await visible(45000)){
    const refresh=page.locator('.orderWrap .ant-tabs-tabpane-active').getByRole('button',{name:'Refresh',exact:true});
    await refresh.click();
-   const afterRefresh=await row.waitFor({timeout:15000}).then(()=>true,()=>false);
+   const afterRefresh=await visible(15000);
    return {visible:false,visibleAfterManualRefresh:afterRefresh};
  }
- return {visible:true,btcQuantityVisible:/0\.001/.test(await row.innerText())};
+ return {visible:true,btcQuantityVisible:/0\.001/.test(await matches[0].innerText())};
 }
 async function cleanResting(session){
  const {page}=session;

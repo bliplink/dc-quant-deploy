@@ -94,7 +94,7 @@ async function pairProof(customer,clientOrderId,side,reduce) {
       const reply=await place(session,side,null,'Market',{reduceOnly:reduce,quantity});
       if (!acknowledged(reply)) throw Error('Market order was rejected or timed out');
       const legs=await pairProof(user,reply.clientOrderId,side==='buy'?'Buy':'Sell',reduce);
-      const visible=await observeTrade(session,result.legs.flatMap(x=>x.executions).length+legs.length);
+      const visible=await observeTrade(session,legs.map(execution=>execution[0]));
       result.legs.push({side,reduce,displayedBest:side==='buy'?Math.min(...prices):Math.max(...prices),
         clientOrderId:reply.clientOrderId,executions:legs,historyVisible:visible.visible});
       if (!visible.visible) throw Error('Trade history did not update automatically');
