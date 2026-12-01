@@ -771,7 +771,12 @@ def main():
     }
     if len(maker_modes) != 1 or not maker_modes <= {"true", "false"}:
         raise RuntimeError("Existing AdminSvr and RobotSvr disagree on funded simulation mode")
-    original_env = update_properties(original_env, {maker_setting: maker_modes.pop()})
+    maker_budget_setting = "TRIAL_LIQUIDITY_MARGIN_BUDGET"
+    admin_environment = dict(entry.split("=", 1) for entry in old["dc-saas-adminsvr"]["Config"]["Env"])
+    maker_settings = {maker_setting: maker_modes.pop()}
+    if maker_budget_setting in admin_environment:
+        maker_settings[maker_budget_setting] = admin_environment[maker_budget_setting]
+    original_env = update_properties(original_env, maker_settings)
     # Carry forward the reviewed running quotas when replacing this Demo.
     # Keep credentials and namespace settings sourced from the template.
     for service, key in (("gateway", "GW_CPU_LIMIT"), ("mdsvr", "MDSVR_CPU_LIMIT"),
