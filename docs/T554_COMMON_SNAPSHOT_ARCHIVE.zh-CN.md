@@ -83,6 +83,10 @@ Order 和 Trade 各 256 个严格双副本分区完成新 Epoch 初始化。Orde
 
 Common 候选 `522364e` 可从持久化的 PREPARED 和 WRITER_SWITCHED 继续封存，核验新写入器、原提交水位及可读归档后才完成。回收作业每次根据原持久化阶段进入首次回收或续办。独立用例覆盖消费游标倒退、隔离后中断、末文件移除后中断和重复回收。40 项定向回归通过。候选 JAR SHA-256 为 `314f0c1e18c880ca898f7c6d043cf912a1b945ccbe5dfd026351531664f5bb90`。[Common 候选](https://github.com/bliplink/com.app.common/commit/522364e9ca0ff020b0dd1b67899c336a6c3e853e)
 
-用该精确 JAR 在独立目录重开 P128 的两份旧物理投票者数据。独立子 JVM 在归档进入 QUARANTINED 后收到 SIGKILL，退出码为 137。新进程在测试消费水位仍处于 E3 时保留隔离文件，水位进入 E4 后自动续办并只回收一次。另行启动的两侧状态机从双签镜像和经认证的新 WAL 尾段恢复至相同字节。另一个真实 P000 严格对严格样本的当前坐标为 E4，镜像解码坐标仍为 E3，移开两侧旧 E2 WAL 后会被恢复入口拒绝。[独立进程回收记录](/private/tmp/otc-wal-reclaim-20261202.jgK1uP/process-reclaim.log) · [双侧重放记录](/private/tmp/otc-wal-reclaim-20261202.jgK1uP/physical-retirement-frozen.log)
+用该精确 JAR 在独立目录重开 P128 的两份旧物理投票者数据。独立子 JVM 在归档进入 QUARANTINED 后收到 SIGKILL，退出码为 137。新进程在测试消费水位仍处于 E3 时保留隔离文件，水位进入 E4 后自动续办并只回收一次。另行启动的两侧状态机从双签镜像和经认证的新 WAL 尾段恢复至相同字节。另一个真实 P000 严格对严格样本的当前坐标为 E4，镜像解码坐标仍为 E3，移开两侧旧 E2 WAL 后会被恢复入口拒绝。[独立进程回收记录](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/process-reclaim.log) · [回收后重放记录](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/post-reclaim-restart.log)
 
 生产自动回收还需要活跃 WAL 形成可退休段、严格换代产生可独立重开的检查点，并接通真实投影、财务以及结算补读的持久消费证明。当前原卷未执行 WAL 回收。
+
+00:34，候选 JAR 的 20 项独立进程故障用例全部通过。00:40，新卷自动压缩首批 26 份超过一小时原件保留窗口的旧主快照，释放 2,519,040 字节，两个服务均为 256 个严格 READY 分区。00:59，A/B 双向强杀、自动接管、追平和归位均通过。反向演练期间取走了已封存的 P128 E3 两份原始 WAL。A 与 B 均从既有双签检查点恢复，最终 256 对 WAL 与 256 对镜像逐分区一致。
+
+01:06，第三次强杀和再次追平、归位通过，独立 Common 物理故障门禁最终为 PASS。凭据 SHA-256 为 `cb4c12abdc6d81bb156f7e350b9f1370a3296cab3a0677cf579edb1f4d1322d1`。01:07，原 Mac 两个服务仍各有 256 个严格 READY 分区，最近两分钟 10 个租户合计 229 次点价成交，资金过账无配对差异。Colima 可用 18 GiB。[完整物理验收日志](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/full-physical-gate.log)
