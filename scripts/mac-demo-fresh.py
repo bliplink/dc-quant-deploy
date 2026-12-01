@@ -763,6 +763,15 @@ def main():
     for child in ("data/mysql", "data/clickhouse", "data/zookeeper", "log/clickhouse", "log/zookeeper"):
         (runtime / child).mkdir(parents=True)
     original_env = (args.template / "t549-services.env").read_text()
+    maker_setting = "PUBLIC_SIMULATION_FUNDED_MAKERS"
+    maker_modes = {
+        next((entry.split("=", 1)[1] for entry in old[f"dc-saas-{name}"]["Config"]["Env"]
+              if entry.startswith(maker_setting + "=")), "false")
+        for name in ("adminsvr", "robotsvr")
+    }
+    if len(maker_modes) != 1 or not maker_modes <= {"true", "false"}:
+        raise RuntimeError("Existing AdminSvr and RobotSvr disagree on funded simulation mode")
+    original_env = update_properties(original_env, {maker_setting: maker_modes.pop()})
     # Carry forward the reviewed running quotas when replacing this Demo.
     # Keep credentials and namespace settings sourced from the template.
     for service, key in (("gateway", "GW_CPU_LIMIT"), ("mdsvr", "MDSVR_CPU_LIMIT"),
