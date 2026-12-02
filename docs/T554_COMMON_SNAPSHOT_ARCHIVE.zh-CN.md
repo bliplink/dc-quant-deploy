@@ -162,3 +162,17 @@ Order B 原 30 分钟观察窗口超时，保留原证据；核对同一进程�
 14:51–14:56 的实际 Robot 日志窗口包含十租户、738 次成交执行，配对延迟样本 737 个，Trade 入口到 Order 成交发布 P50 31.42 ms、P95 66.734 ms、P99 148.5 ms。该窗口有后台 Common 资格验证，不能当作独占机器的容量测试，更不能视为持续 1,000 笔／秒、端到端 P99 ≤20 ms 验收通过。[原始统计](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/robot-observation-after-capacity-1456.json)
 
 随后保持原 Robot 流量，对未改变身份的四个投票者采集限时 JFR，明确排除性能验收口径，无事件丢失。Trade A 观察到业务分区锁等待，最长约 1.44 秒；源码显示 `TradeBusinessSnapshotCapture.sealCommonCertifiedOpaqueSnapshot` 的外层业务锁覆盖 Common 快照的最终文件封存阶段。该阻塞可与热路径竞争，后续应核验将已捕获的不可变镜像封存移出业务锁的方案，同时保持捕获时业务锁与 Common 提交锁的现有顺序和原始提交证明。当前没有将这项性能改动混入冻结的 WAL 候选。[JFR 诊断摘要](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/steady-diagnostic-jfr-summary-1503.json)
+
+
+### 15:48：真实滚动兼容性暴露并修复快照封存中断
+
+先在独立物理投票者中分别保持旧 A／新 B、新 A／旧 B，使用各自版本编译的测试业务适配器及每进程唯一 Common JAR，验证真实复制、严格写入不确定尾部隔离和恢复。初次把新版本的包内测试回调运行在旧 JAR 上产生 `AbstractMethodError`，属于私有测试适配器不兼容，该次不计为线上接口兼容证明；后续使用对应版本适配器，两种固定版本组合均通过。
+
+再验证同一数据卷上的旧进程退出、新进程重开。一次原主返回中，旧进程被强杀时恰好留下已落盘快照镜像、尚未原子发布元数据；原实现永久拒绝该镜像，后续自动重试也不能完成。保留失败的物理目录和实际加载 JAR 摘要，不把前一次通过结果覆盖此失败。原冻结候选完整资格验证已标记被替代并停止，未部署到现役。
+
+Common `e8f6dea` 对原封存步骤补齐重试：用分区文件锁隔离封存发布者，缺少元数据的镜像始终不能作为检查点；只有原镜像与独立 staging 均通过原请求摘要和大小校验，才保留原镜像字节并完成元数据封存。损坏原件、符号链接、已发布元数据但镜像缺失等情况继续拒绝；失败重试保留原件。没有新增证书、WAL 或 READY 授予。8 项回归全部通过，其中物理发布互斥和中断重封存在现役旧 JAR 上均稳定失败。[旧版回归](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/snapshot-seal-old-runtime-regression-1546.log)
+
+新冻结 JAR SHA-256 `bfe6982c679922e92e150614518b1741dd99338d4e196dd945cedad5bbef97d6`。原主／接管节点两种原卷升级恢复均通过，原始进程实际加载旧 JAR `cd85…a14e`、返回进程加载新 JAR `bfe6…7d6`，各自对端保持旧版。新 JAR 的完整资格验证于 15:47 从头开始，未复用旧 JAR 的结果；发布仍为 NO-GO。[逐进程实际 JAR 兼容证明](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/rolling-common-seal-upgrade-1548/verified-compatibility.json)
+
+
+发布工具补齐 `--common-wal-rotation-bytes`：只接受已通过完整精确 JAR 资格的维护，非零阈值还须现场核对对端实际 Common JAR 已升级；保留原 ACK 环境、内存、数据挂载及其他启动参数，拒绝重复或冲突 JVM 属性。初次 A/B 混合版本期间维持轮转关闭。准备在两侧完成升级后逐台配置 256 MiB 阈值（须小于原恢复预算），每次仍等待原严格 Home 回归和物理数据核验；当前尚未执行。已开始的合格 Common 返回允许携带同一资格继续只读观察，不再强制提供会触发新替换的镜像参数。20 项滚动守卫及未完成资格拒绝发布测试均通过。

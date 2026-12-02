@@ -12,6 +12,53 @@ TREE=ast.parse((Path(__file__).parents[1]/'scripts/roll-mac-demo-voter.py').read
 VERIFY=next(node for node in ast.walk(TREE) if isinstance(node,ast.FunctionDef) and node.name=='verify_overlay')
 
 
+class WalRotationCompatibilityTest(unittest.TestCase):
+    def setUp(self):
+        context = dict(shlex=__import__('shlex'))
+        node = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name == 'with_wal_rotation')
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])),
+                     'actual-rotation-guard', 'exec'), context)
+        self.configure = context['with_wal_rotation']
+        self.proof = {'common_sha256': 'f' * 64}
+        self.flags = ['--name', 'original', '-e', 'JAVA_OPTS=-Xmx2048m',
+                      '-e', 'JAVA_TOOL_OPTIONS=-Dcommon.certified.clientAckPolicy=STRICT_QUORUM',
+                      '-v', '/original/data:/srv/dc/data']
+        self.budget = 8 * 1024 ** 3
+
+    def test_original_runtime_is_preserved_when_no_rotation_is_requested(self):
+        self.assertEqual(self.flags, self.configure(self.flags, None, None, 'old', self.budget))
+
+    def test_old_physical_peer_rejects_rotation_even_with_a_qualified_candidate(self):
+        original = list(self.flags)
+        with self.assertRaisesRegex(RuntimeError, 'physical peer'):
+            self.configure(self.flags, 256 * 1024 ** 2, self.proof, 'old', self.budget)
+        self.assertEqual(original, self.flags)
+
+    def test_upgraded_peer_allows_one_property_without_changing_other_options(self):
+        result = self.configure(self.flags, 256 * 1024 ** 2, self.proof, 'f' * 64, self.budget)
+        expected = list(self.flags)
+        expected[5] += ' -Dcommon.strict.wal.rotationBytes=268435456'
+        self.assertEqual(expected, result)
+        result = self.configure(result, 0, self.proof, 'old', self.budget)
+        self.assertIn('-Dcommon.strict.wal.rotationBytes=0', result[5])
+        self.assertEqual(1, result[5].count('-Dcommon.strict.wal.rotationBytes='))
+
+    def test_unqualified_or_out_of_budget_requests_fail(self):
+        for size, proof, budget in [(256 * 1024 ** 2, None, self.budget), (-1, self.proof, self.budget),
+                (1, self.proof, self.budget), (2 * 1024 ** 3, self.proof, self.budget),
+                (256 * 1024 ** 2, self.proof, 256 * 1024 ** 2)]:
+            with self.subTest(size=size, proof=proof, budget=budget), self.assertRaises(RuntimeError):
+                self.configure(self.flags, size, proof, 'f' * 64, budget)
+
+    def test_duplicate_or_conflicting_environment_cannot_hide_rotation(self):
+        malformed = [self.flags + ['-e', 'JAVA_TOOL_OPTIONS='],
+                     self.flags + ['-e', 'JAVA_OPTS=-Dcommon.strict.wal.rotationBytes=1'],
+                     self.flags[:4] + ['-e', 'JAVA_TOOL_OPTIONS=-Dcommon.strict.wal.rotationBytes=1 -Dcommon.strict.wal.rotationBytes=2']]
+        for flags in malformed:
+            with self.subTest(flags=flags), self.assertRaises(RuntimeError):
+                self.configure(flags, 256 * 1024 ** 2, self.proof, 'f' * 64, self.budget)
+
+
 class OverlayTest(unittest.TestCase):
     def check(self,kind,labels,wrong_jar=False,qualified=False,changed_business=False,changed_env=False):
         def read(*args):

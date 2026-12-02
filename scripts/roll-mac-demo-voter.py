@@ -27,6 +27,38 @@ ROBOT_TRAFFIC = runpy.run_path(str(HERE / "mac-demo-robot-traffic.py"))
 read, run = FRESH["read"], FRESH["run"]
 
 
+def with_wal_rotation(flags, rotation_bytes, qualified, peer_common, recovery_budget):
+    """Configure the existing Common property only after peer compatibility."""
+    result = list(flags)
+    if rotation_bytes is None:
+        return result
+    if (not qualified or isinstance(rotation_bytes, bool) or not isinstance(rotation_bytes, int)
+            or rotation_bytes != 0 and not 64 * 1024 ** 2 <= rotation_bytes <= 1024 ** 3
+            or not 0 <= rotation_bytes < recovery_budget):
+        raise RuntimeError("WAL rotation requires a qualified Common and a bounded recovery budget")
+    if rotation_bytes and peer_common != qualified["common_sha256"]:
+        raise RuntimeError("Upgrade the physical peer before enabling Common WAL rotation")
+    key = "JAVA_TOOL_OPTIONS="
+    matches = []
+    for i in range(0, len(result), 2):
+        if result[i] == "-e":
+            if result[i + 1].startswith(key):
+                matches.append(i + 1)
+            elif "-Dcommon.strict.wal.rotationBytes" in result[i + 1]:
+                raise RuntimeError("Conflicting Common rotation environment")
+    if len(matches) != 1:
+        raise RuntimeError("Expected one recorded JAVA_TOOL_OPTIONS environment")
+    index = matches[0]
+    options = shlex.split(result[index][len(key):])
+    prefix = "-Dcommon.strict.wal.rotationBytes="
+    if sum(value.startswith(prefix) for value in options) > 1:
+        raise RuntimeError("Ambiguous Common WAL rotation property")
+    options = [value for value in options if not value.startswith(prefix)]
+    options.append(prefix + str(rotation_bytes))
+    result[index] = key + shlex.join(options)
+    return result
+
+
 class BoundedFaultLog:
     """Private diagnostic head only. Never grants roles, ACK or recovery."""
     LIMIT = 64 * 1024 * 1024
@@ -139,6 +171,8 @@ def main():
     parser.add_argument("--replacement-image", help="Use a reviewed application overlay with the exact original Common and shared JARs")
     parser.add_argument("--qualified-common", type=Path,
                         help="Allow only this fully qualified Common candidate in a Common-only image replacement")
+    parser.add_argument("--common-wal-rotation-bytes", type=int,
+                        help="Configure qualified Common rotation; nonzero requires an upgraded physical peer")
     args = parser.parse_args()
     root = args.generation.resolve(strict=True)
     generation, kind, slot = root.name, args.service, args.slot
@@ -152,8 +186,10 @@ def main():
         raise RuntimeError("Robot location requires an exact tenant identifier and --robot-traffic")
     if args.resume and (args.business_mode or args.robot_traffic):
         raise RuntimeError("A fresh rollout is required for the pre-fault business baseline")
-    if args.qualified_common and not args.replacement_image:
+    if args.qualified_common and not args.replacement_image and not args.resume:
         raise RuntimeError("A Common upgrade requires its exact replacement image")
+    if args.common_wal_rotation_bytes is not None and (not args.qualified_common or args.resume):
+        raise RuntimeError("Rotation changes require a fresh qualified Common rollout")
     os.umask(0o077)
     with (root.parent / ".mac-demo-fresh.lock").open("a") as lock:
         try:
@@ -292,6 +328,10 @@ def exercise(root, generation, kind, slot, args):
                           replacement_image, path).split()[0]
             if actual != common:
                 raise RuntimeError("Common upgrade replacement does not contain the exact qualified JAR")
+    if args.common_wal_rotation_bytes is not None:
+        budget = int(FRESH["env_pairs"](root / "common/ha" / kind / "witness.properties")["wal.maxBytes"])
+        flags = with_wal_rotation(flags, args.common_wal_rotation_bytes, qualified,
+                                  common_sha(peer_name, svc), budget)
     port = int(FRESH["env_pairs"](root / "demo.env")["ZOOKEEPER_PORT"])
     if not 1 <= port <= 65535:
         raise RuntimeError("Invalid active ZooKeeper port")
@@ -357,7 +397,8 @@ def exercise(root, generation, kind, slot, args):
               "common_sha256": common, "client_ack_policy": client_ack_policy,
               "status": "NO_GO", "original_id": old["Id"], "initial": initial,
               "survivor_id": survivor["Id"], "survivor_lease": survivor_lease,
-              "replacement_image": replacement_image}
+              "replacement_image": replacement_image,
+              "common_wal_rotation_bytes": args.common_wal_rotation_bytes}
     if prior is not None:
         saved_initial = prior.get("initial", {})
         saved_local = prior.get("survivor_local", {})
@@ -623,6 +664,12 @@ def exercise(root, generation, kind, slot, args):
             new_id = read("docker", "run", "-d", *flags, replacement_image)
             record["replacement_id"] = new_id
             publish("replacement_started")
+        if args.common_wal_rotation_bytes is not None:
+            environment = inspect(new_id)["Config"]["Env"]
+            expected_options = next(flags[i + 1] for i in range(0, len(flags), 2)
+                                    if flags[i] == "-e" and flags[i + 1].startswith("JAVA_TOOL_OPTIONS="))
+            if environment.count(expected_options) != 1:
+                raise RuntimeError("Returning process did not retain the reviewed Common rotation options")
         start_fault_log('returning-voter', new_id)
         wait("strict_home", lambda p, row: ready(row, home(p), "B" if home(p) == "A" else "A",
                                                   "STRICT_QUORUM", initial[p]["epoch"] + 2 + (home(p) == slot)), active_id=new_id)
