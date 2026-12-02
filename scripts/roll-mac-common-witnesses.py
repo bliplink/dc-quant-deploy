@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Replace the two original read-only witnesses before a qualified Common voter rollout."""
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import tempfile
+import time
+
+
+HERE = Path(__file__).resolve().parent
+
+
+def read(*command):
+    return subprocess.check_output(list(map(str, command)), text=True, stderr=subprocess.PIPE, timeout=90).strip()
+
+
+def execute(*command):
+    subprocess.run(list(map(str, command)), check=True, stdout=subprocess.PIPE,
+                   stderr=subprocess.PIPE, timeout=90)
+
+
+def inspect(name):
+    return json.loads(read('docker', 'inspect', name))[0]
+
+
+def launch_flags(old, name):
+    config, host = old['Config'], old['HostConfig']
+    if (config['Entrypoint'] != ['java'] or host['NetworkMode'] != 'host'
+            or host['RestartPolicy'] != {'Name': 'unless-stopped', 'MaximumRetryCount': 0}
+            or host['Memory'] != 512 * 1024 ** 2 or host.get('Tmpfs') or host.get('VolumesFrom')
+            or config.get('User') or host.get('Privileged') or host.get('Devices')
+            or len(config['Cmd'] or []) < 2 or config['Cmd'][-2] !=
+            'com.app.common.replication.CommonCertifiedFirstReadyE2WitnessProcess'):
+        raise ValueError('Unexpected original witness process contract')
+    flags = ['--name', name, '--network', 'host', '--restart', 'unless-stopped',
+             '--memory', str(host['Memory']), '--entrypoint', 'java', '-w', config['WorkingDir'],
+             '--log-driver', host['LogConfig']['Type']]
+    for key, value in sorted(host['LogConfig']['Config'].items()):
+        flags += ['--log-opt', key + '=' + value]
+    for key, value in sorted(config['Labels'].items()):
+        if key not in ('dc.common.jar.sha256', 'dc.common.revision', 'dc.common.qualification.sha256',
+                       'dc.demo.common.upgrade.base'):
+            flags += ['--label', key + '=' + value]
+    for value in config['Env']:
+        flags += ['-e', value]
+    for bind in host.get('Binds') or []:
+        flags += ['-v', bind]
+    for mount in host.get('Mounts') or []:
+        if (mount['Type'] != 'volume' or mount.get('ReadOnly') is not True
+                or set(mount) - {'Type', 'Source', 'Target', 'ReadOnly', 'VolumeOptions'}
+                or set(mount.get('VolumeOptions') or {}) != {'Subpath'}):
+            raise ValueError('Unexpected witness volume mount')
+        values = [mount['Source'], mount['Target'], mount['VolumeOptions']['Subpath']]
+        if any(',' in value for value in values):
+            raise ValueError('Unsafe witness volume option')
+        flags += ['--mount', 'type=volume,source=' + values[0] + ',target=' + values[1]
+                  + ',volume-subpath=' + values[2] + ',readonly']
+    return flags
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('generation', type=Path)
+    parser.add_argument('candidate', type=Path)
+    parser.add_argument('images', type=Path)
+    args = parser.parse_args()
+    candidate = args.candidate.resolve(strict=True)
+    state_file = candidate / 'qualification/state.json'
+    state = json.loads(state_file.read_text())
+    qualification = runpy.run_path(str(HERE / 'qualify-mac-common-candidate.py'))[
+        'require_complete_qualification'](candidate, Path(state['physical_result']))
+    # Qualification is required before Docker access, including read-only preflight.
+    root = args.generation.resolve(strict=True)
+    if (root.parent != (Path.home() / '.opentradingcore').resolve()
+            or not re.fullmatch(r'mac-demo-\d{8}-\d{6}', root.name)
+            or read('uname', '-s') != 'Darwin' or read('docker', 'context', 'show') != 'colima'):
+        raise ValueError('Expected the original active Mac Colima generation')
+    fresh = runpy.run_path(str(HERE / 'mac-demo-fresh.py'))
+    release = fresh['env_pairs'](root / 'common-release.env')
+    images = json.loads(args.images.read_text())
+    digest = qualification['common_sha256']
+    if (not fresh['verified_common_release'](release) or digest == release['common_sha256']
+            or images['status'] != 'BUILT_COMMON_ONLY_NOT_DEPLOYED_BUSINESS_ACCEPTANCE_REQUIRED'
+            or images['generation'] != root.name or images['common_sha256'] != digest
+            or images['common_revision'] != qualification['common_revision']
+            or images['previous_common_sha256'] != release['common_sha256']
+            or images['qualification_sha256'] != hashlib.sha256(state_file.read_bytes()).hexdigest()):
+        raise ValueError('Common images differ from the complete original qualification')
+    runpy.run_path(str(HERE / 'verify-mac-demo-robot-capacity.py'))['require_strict_demo'](root)
+    fresh['require_witness_runtime_storage'](root, release['common_sha256'])
+    plans = []
+    for kind, service in fresh['SERVICES'].items():
+        name = root.name + '-' + kind + '-witness'
+        old = inspect(name)
+        image = images['images'][kind]['image']
+        base = images['images'][kind]['base']
+        if not re.fullmatch(r'sha256:[a-f0-9]{64}', image) or old['Image'] != base:
+            raise ValueError('Witness image no longer matches the original service base')
+        new_image = json.loads(read('docker', 'image', 'inspect', image))[0]
+        labels = new_image['Config']['Labels']
+        if (labels.get('dc.common.jar.sha256') != digest
+                or labels.get('dc.common.revision') != qualification['common_revision']
+                or labels.get('dc.demo.common.upgrade.base') != base):
+            raise ValueError('Target witness image is not the qualified Common overlay')
+        path = '/srv/dc/dc/' + service + '/lib/com.app.common-mac-demo.jar'
+        if read('docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'sha256sum', image, path).split()[0] != digest:
+            raise ValueError('Target witness has different Common bytes')
+        for slot in ('a', 'b'):
+            voter = root.name + '-' + kind + '-' + slot + '-hostready'
+            if read('docker', 'exec', voter, 'sha256sum', path).split()[0] != release['common_sha256']:
+                raise ValueError('Upgrade witnesses before replacing any original voter')
+        plans.append((kind, name, old, image, path, launch_flags(old, name)))
+    os.umask(0o077)
+    output = Path(tempfile.mkdtemp(prefix='qualified-common-witnesses-', dir=root))
+    record = dict(status='NO_GO', common_sha256=digest, qualification=str(state_file), participants=[])
+
+    def save():
+        temporary = output / 'evidence.pending'
+        temporary.write_text(json.dumps(record, indent=2) + '\n')
+        temporary.replace(output / 'evidence.json')
+
+    save()
+    for kind, name, old, image, path, flags in plans:
+        retained = name + '-retained-' + datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')
+        (output / (kind + '-original-private.json')).write_text(json.dumps(old, indent=2) + '\n')
+        entry = dict(service=kind, original_id=old['Id'], retained_name=retained, stage='before-stop')
+        record['participants'].append(entry)
+        save()
+        execute('docker', 'stop', '--time', '15', old['Id'])
+        execute('docker', 'update', '--restart', 'no', old['Id'])
+        execute('docker', 'rename', old['Id'], retained)
+        entry['stage'] = 'original-retained'
+        save()
+        try:
+            identifier = read('docker', 'run', '-d', *flags, image, *old['Config']['Cmd'])
+            entry.update(replacement_id=identifier, stage='replacement-started')
+            save()
+            deadline = time.monotonic() + 120
+            marker = 'COMMON_FIRST_READY_E2_WITNESS_STARTED'
+            while time.monotonic() < deadline:
+                new = inspect(identifier)
+                if not new['State']['Running'] or new['RestartCount']:
+                    raise RuntimeError('Qualified witness exited or restarted before acceptance')
+                logs = subprocess.run(['docker', 'logs', identifier], text=True, capture_output=True, timeout=15)
+                if marker in logs.stdout + logs.stderr:
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError('Qualified witness did not enter its existing Common entrypoint')
+            new = inspect(identifier)
+            if (new['HostConfig']['Binds'] != old['HostConfig']['Binds']
+                    or new['HostConfig']['Mounts'] != old['HostConfig']['Mounts']
+                    or new['Config']['Cmd'] != old['Config']['Cmd']
+                    or new['Config']['Env'] != old['Config']['Env']
+                    or read('docker', 'exec', identifier, 'sha256sum', path).split()[0] != digest):
+                raise RuntimeError('Qualified witness changed original storage, invocation or bytes')
+            entry['stage'] = 'same-storage-qualified-witness-started'
+            save()
+        except Exception:
+            entry['stage'] = 'failed-original-retained'
+            save()
+            # Preserve both processes and logs for review; never start a second
+            # signer automatically when replacement identity is uncertain.
+            raise
+    fresh['require_witness_runtime_storage'](root, digest)
+    record['status'] = 'WITNESSES_UPDATED_VOTERS_NOT_UPDATED_BUSINESS_ACCEPTANCE_REQUIRED'
+    save()
+    print(output / 'evidence.json')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit('Common witness maintenance stopped: ' +
+                 (str(error) if not isinstance(error, subprocess.SubprocessError)
+                  else 'Docker operation failed; original processes and private evidence retained'))

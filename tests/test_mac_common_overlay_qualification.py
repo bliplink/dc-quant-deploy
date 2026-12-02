@@ -8,7 +8,9 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/build-mac-common-overlay.py'
+SCRIPTS = [(Path(__file__).resolve().parents[1] / ('scripts/' + name), message)
+           for name, message in [('build-mac-common-overlay.py', 'Common overlay build stopped:'),
+                                 ('roll-mac-common-witnesses.py', 'Common witness maintenance stopped:')]]
 
 
 class OverlayQualificationTest(unittest.TestCase):
@@ -46,13 +48,15 @@ class OverlayQualificationTest(unittest.TestCase):
                 output = root / 'output'
                 environment = dict(os.environ, PATH=str(binaries) + os.pathsep + os.environ['PATH'],
                                    OTC_DOCKER_TEST_MARKER=str(marker))
-                run = subprocess.run([sys.executable, str(SCRIPT), str(root / 'unused-generation'),
-                                      str(candidate), str(output)], env=environment,
-                                     text=True, capture_output=True, timeout=10)
-                self.assertNotEqual(0, run.returncode)
-                self.assertIn('Common overlay build stopped:', run.stderr)
-                self.assertFalse(marker.exists(), 'Unqualified Common must not reach Docker')
-                self.assertFalse(output.exists(), 'Unqualified Common must not create release artifacts')
+                for script, message in SCRIPTS:
+                    with self.subTest(script=script.name):
+                        run = subprocess.run([sys.executable, str(script), str(root / 'unused-generation'),
+                                              str(candidate), str(output)], env=environment,
+                                             text=True, capture_output=True, timeout=10)
+                        self.assertNotEqual(0, run.returncode)
+                        self.assertIn(message, run.stderr)
+                        self.assertFalse(marker.exists(), 'Unqualified Common must not reach Docker')
+                        self.assertFalse(output.exists(), 'Unqualified Common must not create release artifacts')
 
 
 if __name__ == '__main__':
