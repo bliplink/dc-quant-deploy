@@ -21,6 +21,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: public-simulation-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
 jobs:
   build:
     if: github.event_name != 'workflow_dispatch' || (inputs.candidate_run == '' && inputs.lifecycle_install_run == '')
