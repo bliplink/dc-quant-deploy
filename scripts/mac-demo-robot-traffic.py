@@ -5,7 +5,9 @@ import re
 import subprocess
 import time
 
-from check_trial_robot_trade_e2_readonly import tape_fills
+from check_trial_robot_trade_e2_readonly import (
+    MATCH_SOURCES, POSTING_COLUMNS, POSTING_ORDER, tape_fills, trade_posting_events, verify_trade_postings,
+)
 
 
 ROBOT = "dc-saas-robotsvr"
@@ -127,28 +129,35 @@ def require_posting_pairs(traffic):
     if not SAFE.fullmatch(location) or not all(SAFE.fullmatch(exec_id) for exec_id in execution_ids):
         raise RuntimeError("Unexpected Robot settlement identity")
     requested = ",".join("'" + value + "'" for value in execution_ids) or "''"
-    sql = ("SELECT partition_id,source_epoch,journal_seq,event_id,COUNT(*),"
-           "GROUP_CONCAT(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.sourceID'))) "
+    if not all(re.fullmatch(r"P[0-9]{3}", part) and type(epoch) is int and type(seq) is int
+               and epoch >= 2 and seq > 0 for part, epoch, seq in commits):
+        raise RuntimeError("Unexpected Robot settlement WAL position")
+    positions = ",".join(f"('{part}',{epoch},{seq})" for part, epoch, seq in sorted(commits)) or "('',0,0)"
+    sql = ("WITH selected AS (SELECT DISTINCT partition_id,source_epoch,journal_seq "
            "FROM dc_trade_projection_mutation "
-           f"WHERE location='{location}' AND entity_type='POSTING' "
-           "AND source_type IN ('TRADE_ATOMIC_MATCH_PAIR_PREPARED','TRADE_ATOMIC_MATCH_GROUP_PREPARED') "
-           "GROUP BY partition_id,source_epoch,journal_seq,event_id,FLOOR(mutation_index/10) HAVING "
-           f"SUM(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.sourceID')) IN ({requested}))>0 "
-           "OR (partition_id,source_epoch,journal_seq) IN (" + (
-               ",".join(f"('{part}',{epoch},{seq})" for part, epoch, seq in sorted(commits)) or "('',0,0)") + ")")
+           f"WHERE location='{location}' AND entity_type='POSTING' AND source_type IN {MATCH_SOURCES} "
+           f"AND (JSON_UNQUOTE(JSON_EXTRACT(payload,'$.sourceID')) IN ({requested}) "
+           f"OR (partition_id,source_epoch,journal_seq) IN ({positions}))) "
+           f"SELECT {POSTING_COLUMNS} FROM dc_trade_projection_mutation m JOIN selected "
+           "USING (partition_id,source_epoch,journal_seq) "
+           f"WHERE m.entity_type IN ('POSTING','DEDUPE_RESULT') AND m.source_type IN {MATCH_SOURCES} "
+           f"ORDER BY {POSTING_ORDER}")
     command = ["docker", "exec", "dc-saas-mysql", "sh", "-c",
                'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -N dc -e "$1"', "--", sql]
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         result = subprocess.run(command, capture_output=True, text=True, check=True, timeout=25)
         coordinates, ids, events = set(), [], []
-        for line in result.stdout.splitlines():
-            part, epoch, seq, event, count, sources = line.split("\t")
-            if int(count) != 2:
-                raise RuntimeError("Robot settlement has an invalid number of postings")
-            coordinates.add((part, int(epoch), int(seq)))
-            ids.extend(value for value in sources.split(",") if value in execution_ids)
-            events.append(event)
+        for (part, epoch, seq, event, source, tenant), mutations in trade_posting_events(result.stdout.splitlines()):
+            if tenant != location:
+                raise RuntimeError("Robot settlement belongs to a different tenant")
+            pairs, _ = verify_trade_postings(source, tenant, mutations)
+            for pair in pairs:
+                requested_ids = [execution for execution in pair if execution in execution_ids]
+                if requested_ids or (part, epoch, seq) in commits:
+                    coordinates.add((part, epoch, seq))
+                    ids.extend(requested_ids)
+                    events.append(event)
         if commits <= coordinates and sorted(execution_ids) == sorted(ids):
             return sorted(events)
         time.sleep(3)

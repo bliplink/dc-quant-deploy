@@ -5,13 +5,22 @@ PASS here does not certify Order/Trade A/B SIGKILL failover, physical ACKs or fu
 Use exact running Docker containers and a bounded recent time window.
 """
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 import json
 import re
 import subprocess
+from threading import Timer
 
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+MATCH_PAIR = "TRADE_ATOMIC_MATCH_PAIR_PREPARED"
+MATCH_GROUP = "TRADE_ATOMIC_MATCH_GROUP_PREPARED"
+MATCH_SOURCES = f"('{MATCH_PAIR}','{MATCH_GROUP}')"
+POSTING_COLUMNS = ("m.partition_id,m.source_epoch,m.journal_seq,m.event_id,m.source_type,m.location,"
+                   "m.mutation_index,m.entity_type,HEX(m.payload)")
+POSTING_ORDER = ("m.partition_id,m.source_epoch,m.journal_seq,m.event_id,m.source_type,m.location,"
+                 "m.mutation_index")
 
 
 def require_container(value):
@@ -26,9 +35,6 @@ def sql_for(minutes):
     # T543: every SELECT must inspect the SAME durable snapshot and cutoff.
     # Under live Tape writes, independent NOW()/SELECT queries race each other
     # and may report posting_rows!=2*event_ids despite zero bad posting pairs.
-    matching = ("entity_type='POSTING' AND "
-                "source_type IN ('TRADE_ATOMIC_MATCH_PAIR_PREPARED','TRADE_ATOMIC_MATCH_GROUP_PREPARED') "
-                "AND create_time>=@gate_window_start")
     return "\n".join([
         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;",
         "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;",
@@ -38,20 +44,10 @@ def sql_for(minutes):
         "SELECT 'robot_live',COUNT(*) FROM dc_tenant_robot WHERE enabled=1 AND runtime_status='RUNNING' "
         "AND open_order_count>=2 AND last_heartbeat_time>=DATE_SUB(@gate_now,INTERVAL 30 SECOND);",
         "SELECT 'robot_quote_orders',COALESCE(SUM(open_order_count),0) FROM dc_tenant_robot WHERE enabled=1 AND runtime_status='RUNNING';",
-        # MySQL materializes the grouped CTE. Derive all four posting counts
-        # from one read of the growing mutation table and the same cutoff.
-        "WITH posting_buckets AS (SELECT partition_id,source_epoch,journal_seq,event_id,FLOOR(mutation_index/10) AS pair_index,location,COUNT(*) AS n FROM dc_trade_projection_mutation "
-        "WHERE " + matching + " GROUP BY partition_id,source_epoch,journal_seq,event_id,FLOOR(mutation_index/10),location), "
-        "posting_pairs AS (SELECT partition_id,source_epoch,journal_seq,event_id,pair_index,SUM(n) AS n FROM posting_buckets "
-        "GROUP BY partition_id,source_epoch,journal_seq,event_id,pair_index), "
-        "posting_totals AS (SELECT COALESCE(SUM(n),0) AS row_count,COUNT(*) AS event_count,"
-        "COUNT(DISTINCT partition_id,source_epoch,journal_seq) AS wal_count,"
-        "COUNT(CASE WHEN n<>2 THEN 1 END) AS bad_count FROM posting_pairs) "
-        "SELECT 'posting_rows',row_count FROM posting_totals "
-        "UNION ALL SELECT 'posting_event_ids',event_count FROM posting_totals "
-        "UNION ALL SELECT 'posting_wal_events',wal_count FROM posting_totals "
-        "UNION ALL SELECT 'posting_locations',COUNT(DISTINCT location) FROM posting_buckets "
-        "UNION ALL SELECT 'bad_posting_pairs',bad_count FROM posting_totals;",
+        f"SELECT 'posting_mutation',{POSTING_COLUMNS} FROM dc_trade_projection_mutation m "
+        "JOIN dc_trade_projection_event e USING (partition_id,source_epoch,journal_seq,event_id) "
+        f"WHERE m.entity_type IN ('POSTING','DEDUPE_RESULT') AND m.source_type IN {MATCH_SOURCES} "
+        f"AND e.create_time>=@gate_window_start ORDER BY {POSTING_ORDER};",
         "SELECT 'balance_locations',COUNT(DISTINCT location) FROM dc_users_balance WHERE location<>'PLATFORM' "
         "AND update_time>=DATE_FORMAT(@gate_window_start,'%Y-%m-%d %H:%i:%s');",
         "SELECT 'projection_age_seconds',COALESCE(TIMESTAMPDIFF(SECOND,MAX(create_time),@gate_now),999999) "
@@ -61,23 +57,110 @@ def sql_for(minutes):
     ])
 
 
+def trade_posting_events(lines):
+    current = None
+    mutations = []
+    for line in lines:
+        partition, epoch, seq, event, source, location, index, entity, payload = line.split("\t")
+        key = (partition, int(epoch), int(seq), event, source, location)
+        if current != key:
+            if current is not None:
+                yield current, mutations
+            current, mutations = key, []
+        mutations.append((int(index), entity, json.loads(bytes.fromhex(payload))))
+    if current is not None:
+        yield current, mutations
+
+
+def verify_trade_postings(source, location, mutations):
+    """Receipts preserve trade order even when a close adds a PnL posting."""
+    receipts = []
+    postings = defaultdict(list)
+    for _, entity, payload in sorted(mutations, key=lambda row: row[0]):
+        if entity == "DEDUPE_RESULT":
+            receipts.append(payload)
+        elif entity == "POSTING":
+            postings[payload["sourceID"]].append(payload)
+    count = len(receipts)
+    if not ((source == MATCH_PAIR and count == 2) or
+            (source == MATCH_GROUP and 4 <= count <= 128 and count % 2 == 0)):
+        raise ValueError("Invalid number of executions in the committed match")
+    pairs = []
+    seen = set()
+    pnl_rows = 0
+    for maker_receipt, taker_receipt in zip(receipts[::2], receipts[1::2]):
+        maker, taker = maker_receipt["report"], taker_receipt["report"]
+        if (str(maker["Maker"]).lower() != "true" or str(taker["Maker"]).lower() != "false"
+                or maker["UserID"] == taker["UserID"] or {maker["Side"], taker["Side"]} != {"Buy", "Sell"}
+                or maker["SecurityID"] != taker["SecurityID"]
+                or any(Decimal(maker[field]) != Decimal(taker[field]) for field in ("LastQty", "LastPx"))):
+            raise ValueError("Committed maker and taker receipts differ")
+        for receipt in (maker_receipt, taker_receipt):
+            report, result = receipt["report"], receipt["result"]
+            execution = report["ExecID"]
+            if execution in seen or report["Location"] != location or str(result["code"]) != "0":
+                raise ValueError("Unexpected committed execution receipt")
+            seen.add(execution)
+            expected = {"3": Decimal(result["info1"])}
+            pnl = Decimal(result.get("info2") or 0)
+            if report["OCType"].upper() == "CLOSE" and pnl:
+                expected["4"] = pnl
+                pnl_rows += 1
+            rows = postings.get(execution, [])
+            if (len(rows) != len(expected) or
+                    {str(row["type"]): Decimal(row["amount"]) for row in rows} != expected or
+                    any((row["location"], row["userID"], row["securityID"], row["source"]) !=
+                        (location, report["UserID"], report["SecurityID"], "Trade") for row in rows)):
+                raise ValueError("Committed execution fee or realized PnL differs")
+        pairs.append((maker["ExecID"], taker["ExecID"]))
+    if set(postings) != seen:
+        raise ValueError("Committed posting has no execution receipt")
+    return pairs, pnl_rows
+
+
 def query_counts(mysql_container, lookback_minutes):
-    args = ["docker", "exec", "-i", require_container(mysql_container), "sh", "-c",
-            'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -N dc']
-    result = subprocess.run(args, input=sql_for(lookback_minutes), text=True,
-                            capture_output=True, check=False, timeout=90)
-    if result.returncode:
-        raise RuntimeError("READONLY_MYSQL_QUERY_FAILED")
-    expected = {"bootstrap_complete", "robot_live", "robot_quote_orders", "posting_rows",
-                "posting_event_ids", "posting_locations", "bad_posting_pairs",
+    args = ["docker", "exec", require_container(mysql_container), "sh", "-c",
+            'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -NB --quick dc -e "$1"',
+            "--", sql_for(lookback_minutes)]
+    expected = {"bootstrap_complete", "robot_live", "robot_quote_orders",
                 "balance_locations", "projection_age_seconds"}
     observed = {}
-    for line in result.stdout.splitlines():
-        values = line.split("\t")
-        if len(values) == 2 and values[0] in expected | {"posting_wal_events"}:
-            observed[values[0]] = int(values[1])
+    valid_events = matches = pnl_postings = bad_events = 0
+    locations = set()
+
+    def posting_rows(lines):
+        for line in lines:
+            label, _, value = line.rstrip("\n").partition("\t")
+            if label == "posting_mutation":
+                yield value
+            elif label in expected:
+                observed[label] = int(value)
+
+    with subprocess.Popen(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        timeout = Timer(90, process.kill)
+        timeout.start()
+        try:
+            for (_, _, _, _, source, location), mutations in trade_posting_events(posting_rows(process.stdout)):
+                try:
+                    pairs, pnl_rows = verify_trade_postings(source, location, mutations)
+                except (KeyError, ValueError, TypeError, InvalidOperation):
+                    bad_events += 1
+                    continue
+                locations.add(location)
+                valid_events += 1
+                matches += len(pairs)
+                pnl_postings += pnl_rows
+            if process.wait() != 0:
+                raise RuntimeError("READONLY_MYSQL_QUERY_FAILED")
+        finally:
+            timeout.cancel()
+            if process.poll() is None:
+                process.kill()
     if not expected <= set(observed):
         raise RuntimeError("READONLY_MYSQL_CENSUS_INCOMPLETE")
+    observed.update(posting_rows=2 * matches + pnl_postings, fee_posting_rows=2 * matches,
+                    realized_pnl_posting_rows=pnl_postings, posting_event_ids=matches,
+                    posting_wal_events=valid_events, posting_locations=len(locations), bad_posting_pairs=bad_events)
     return observed
 
 
@@ -140,7 +223,7 @@ def assess(counts, events, min_locations):
         problems.append("ROBOT_QUOTES_NOT_LIVE")
     if counts["posting_rows"] < 2 * min_locations or counts["posting_locations"] < min_locations:
         problems.append("TRADE_POSTINGS_INCOMPLETE")
-    if counts["posting_rows"] != 2 * counts["posting_event_ids"] or counts["bad_posting_pairs"] != 0:
+    if counts["fee_posting_rows"] != 2 * counts["posting_event_ids"] or counts["bad_posting_pairs"] != 0:
         problems.append("TRADE_ATOMIC_POSTING_PAIR_MISMATCH")
     if counts["balance_locations"] < min_locations or counts["projection_age_seconds"] > 120:
         problems.append("TRADE_FINANCIAL_PROJECTION_NOT_CURRENT")
