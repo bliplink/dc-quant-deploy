@@ -1,21 +1,36 @@
 # Common 主快照自动归档
 
-## 当前运行与发布状态（2026-12-02 20:37）
+## 当前运行与发布状态（2026-12-03 00:48）
 
 | 项目 | 已核实状态 |
 | --- | --- |
-| 原 Mac 十租户 | Trade A 追平后十 Robot／400 报价、171 组财务成交、514 条过账，配对差异零；本轮接管连续性失败，不能称为维护验收全部通过 |
-| 四个 Order／Trade 投票者 | Order A／B 和 Trade A 使用新 Common；Trade B 仍为原版，暂不继续替换。两服务已恢复全部 256 严格 Home，保留混合版本维护状态 |
-| 公网交互 | 0.01 双向开平、手续费／盈亏／提现幂等、撤单及十租户 PC／手机 K 线已通过 |
-| 自动主快照归档 | 已启用，20:31 批次成功；Mac 76 GiB、Colima 98 GiB 可用（19:50 采样） |
-| 自动 WAL 轮转与冗余原件回收 | 18:44 的候选 P0 通过；原 Order B 开启 256 MiB 参数，尚未观察到原件回收事件。Trade 集成及两服务回收验收均未完成 |
-| 全部历史 WAL 容量上限 | 尚未完成；不能把压缩原始副本当作全部压缩历史及提交索引均已删除 |
-| Trade 业务去重隔离 | 已复现节点级淘汰受其他租户处理顺序影响；长期多租户稳定性仍为 NO-GO，详见文末离线验收 |
-| 性能目标 | 尚未通过持续 1,000 笔／秒、端到端 P99≤20 ms；14:56 观察 P99 148.5 ms，含后台资格负载 |
+| 原 Mac 十租户 | 经用户明确授权，22:08:51 正常暂停 RobotSvr，退出 143、非 OOM，账户与 Order／Trade 原卷保留。23:26 十租户 Robot 元数据均 STOPPED、报告挂单数零；元数据不替代 Order 挂单及资金冻结核账。修复验收前不恢复自动报价 |
+| 四个 Order／Trade 投票者 | Order A／B 和 Trade A 使用此前已验证的 Common `bfe6982…`；Trade B 仍为 `cd85cd9…`。最后检查两服务均 256 严格 Home。新 Common 和 Trade 去重修复尚未部署 |
+| 公网交互 | 此前 0.01 双向开平、手续费／盈亏／提现幂等、撤单及十租户 PC／手机 K 线通过；不代表暂停 Robot 后仍有自动做市流动性 |
+| 自动主快照归档 | 已启用；21:21 批次成功。21 点 Colima 92 GiB 可用，22:45 Mac 64 GiB 可用；这些为对应时间采样 |
+| 自动 WAL 轮转与冗余原件回收 | 新候选 23:09 完整 P0 通过；原 Order B 开启 256 MiB 参数，截至 22 点观察未记录原件回收事件。Trade 集成及现场回收验收未完成 |
+| 全部历史 WAL 容量上限 | 尚未完成；压缩原始副本不代表全部 gzip 历史与累计提交索引均可到期删除 |
+| Trade 业务去重隔离 | 暂停后 A／B 约 971,938／972,198 条。完整认证历史重放证明，当前内存差异可由备用侧尚未 apply 的尾段解释，不能直接判为丢失。全量恢复需 1,020,844 条回执，旧节点接管会触及 100 万 FIFO 上限。修复已提交，尚未部署 |
+| 性能目标 | 持续 1,000 笔／秒、端到端 P99≤20 ms 尚未通过。此前原卷 Trade 滚动点价／成交最大间隔约 117 秒，超过 100 秒门槛，仍为 NO-GO |
+| GitHub 新候选 | 根提交 `4fe64ac` 的运行 46887773462 失败于 Common `expiredWholeNodeExitsAndTheProcessSupervisorRejoinsCertifiedState`，尚未执行到新增 Trade 隔离门禁；详细失败日志为加密产物，不能推定根因。旧批全绿不能覆盖本批失败 |
 
-新候选生产提交 `e8f6dea`、测试提交 `a3975e5`，精确 JAR 为 `bfe6982c679922e92e150614518b1741dd99338d4e196dd945cedad5bbef97d6`。完整资格检查包括 329 项安全检查、真实双向 SIGKILL、第三次崩溃及重复回归、被二次中断的只读回归、256 分区双侧 WAL／快照一致，以及压缩回收后的双节点冷启动重放。`require_complete_qualification` 已重新核验全部封印；`production_go=false` 仍表示业务与性能验收未完成。[完整 P0 证据](/private/tmp/otc-t554-strict-checkpoint-gate.GGgCRlgh/serial-sweep-candidate/qualification/state.json)
+新 Common 提交 `920d4607063cca6344041aa5972966e2ae54a617`（生产改动 `f2b0725`，后两提交修正物理回收测试的观测时序），精确 JAR 为 `525deba3002c82a152fb78dbfa92fd0b5af5b73e69dc62826e984def390f913c`。新候选在 23:09 完成完整资格检查：338 项发现、335 项执行、3 项可选历史外部用例跳过、零失败；21 项独立物理进程门禁、双向 256 分区崩溃接管、自动回主、第三次崩溃、只读加入被二次中断、两侧 WAL／镜像一致、原件压缩回收后的冷重放全部通过。资格封印重新核验通过，`production_go=false` 保留业务与性能门槛。[精确资格状态](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/witness-wakeup-fixture-v3-candidate/qualification/state.json)
 
-两个原卷见证已使用新 JAR；原投票者正从 `f4f0739` 滚动升级。先让首台以 `rotationBytes=0` 追平，再在物理对端也升级后启用已验证的回收能力，禁止混用旧对端直接开启。后文为原始推进记录，早期 NO-GO 和失败证据保留，不代表已覆盖当前状态。
+该候选只在现有见证冷任务执行器合并响应 Stage 变更，保留 250 ms 轮询回退、原 RSA／物理 ACK／Epoch／Fencing／15 秒租约。P0 两次全分区接管约 110 秒和 138 秒，回主约 323 秒和 304 秒，依然偏慢。这不是端到端交易压测结果。
+
+Trade 修复提交 `fc14867a5386242675ce1d079b3608d2a8328b0c`，取消节点总数驱动的跨租户 FIFO 淘汰，使用现有 RocksDB 依赖将超出内存预算的精确回执、请求指纹和终态保护保存到新建的私有可丢弃索引。必要性是保留完整去重历史而避免再次耗尽 Java 堆。该索引不提供独立持久化或恢复证明：关闭后删除，崩溃后不重新打开；仍仅由原 Common 快照／认证 WAL 的业务 apply 重建，不引入 ACK、租约或第二套恢复流程。全部记录不设置新 TTL，不能将其描述为历史磁盘容量已经有界。
+
+冻结该精确提交、排除工作区中无关改单变更后，64 个测试类、288 项测试全部通过；原有跨租户乱序隔离门禁不改判据并通过。新增 105 万条成交回执与 105 万条终态记录容量检查在 `-Xmx96m` 下通过（实际最大堆 89,653,248 字节），最老结果及终态保护保留，流式遍历完整，正常关闭后私有索引目录清空。检查绑定实际去重类和全部索引内部类的 SHA-256；这不是交易吞吐量或 HA 验收。[隔离与容量证据](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/trade-isolation-and-capacity-fc14867/proof.json)
+
+原数据验证中，`G89JFS/P192` 通过现有 `readCertifiedCommittedWindow` 读取 E2 至当前 E8 共 86,128 条原坐标已认证记录、477,857,145 字节，当前 E8 水位 8,069 在首尾保持一致。随后十租户全部完成原始空基线、认证坐标、去重指纹／终态保护及资金持仓等业务实体的全历史重放，与原双侧一致镜像加尾段逐一比对通过，共 829,238 条认证记录、84,070 条现役镜像尾段。持仓的行情派生风险字段仅采用既有快照捕获相同的归一化，不忽略余额、冻结、持仓数量或指纹。只读导出不修改现役状态、不授予恢复权限。禁止直接合并两侧内存集合、放宽快照哈希或把未认证 LOCAL 尾部当作提交历史。
+
+十租户原镜像和认证尾段还共同恢复到同一个新去重实例，正序与逆序恢复各一次；每户均与独立完整历史的回执／结果／指纹／终态哈希相同，全部 1,020,844 条回执和 509,613 条终态记录保留。现有原认证数据可按原镜像与 WAL 重建，无须合并两侧内存或新增恢复证明。[十租户独立比对](/Users/kong/.opentradingcore/mac-demo-20261201-232636/certified-history-nine-dmivy6gh/ten-tenant-offline-summary.json) · [共同恢复与逆序验证](/Users/kong/.opentradingcore/mac-demo-20261201-232636/certified-history-nine-dmivy6gh/shared-index-fc14867/proof.json)
+
+候选现场镜像 `sha256:93240a6fe863fd2b39fdd485fd1fa3ed3d7863611f8109b050a12512a6792384` 保留原 Trade A 镜像的启动环境、共享库及其他业务字节，仅替换 7 个去重实现 class 和精确 Common JAR `525deba…`。逐文件核对通过；原 RocksDB JNI 9.1.1 与冻结测试依赖相同。在原 Mac ARM64 容器内使用此镜像再验 105 万条回执及 105 万条终态记录、96 MiB 堆上限，通过；这不是交易性能或现场 HA 验收。[镜像字节清单](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/trade-receipt-index-image-fc14867-common525/image.json)
+
+不能直接用旧版逐台接管部署：完整接管所需记录已超过旧节点 FIFO 上限。已准备原 Trade A／B 与见证的受控短停更新方案，原卷、RSA、配置和 15 秒租约保留，不写手工 READY 或修复证明。因为超出此前“首台追平后才更换第二台”的限定，已另行请求用户确认，尚未执行。确认前保持 Robot 正常停止。[具体维护方案](/Users/kong/.opentradingcore/mac-demo-20261201-232636/trade-receipt-maintenance-plan-20261203/plan.json)
+
+原卷见证仍使用此前 `bfe6982…`，新 `525deba…` 未部署。根仓库本批将 Common／Trade gitlink 统一记录为 `920d460`／`fc14867`，仅发布候选并重新运行双架构门禁，现场集成与性能仍未通过。后文为原始推进记录，早期 NO-GO 和失败证据保留，不代表已覆盖当前状态。
 
 适用于使用 Common opaque-v2 快照的 Order 和 Trade。归档任务部署在持有 Docker 数据卷的 Linux 主机上。Mac Demo 在原 Colima 虚拟机内运行该任务。
 
@@ -321,6 +336,14 @@ Trade A 返回后最新两分钟，十个 Robot 都有实际成交，171 组财�
 
 冻结的调度候选 `f2b0725`／JAR `525deba3002c82a152fb78dbfa92fd0b5af5b73e69dc62826e984def390f913c` 只让独立见证收到清单变更时，在原冷线程合并排队重试；每次仍走原物理、RSA、WAL、隔离核验，保留 250 毫秒轮询作为证据文件尚未发布或订阅不可用的后备。没有增设业务恢复协议、签名判据、控制开关或 ACK 例外。6 项单测通过，新增纳入完整安全门禁；完整 P0 正在独立串行复验，**尚未证明现场接管耗时改善，未部署**。[候选资格进度](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/witness-wakeup-candidate/qualification/state.json)
 
+### 22:06：保留失败取证并重跑精确 JAR
+
+上述首次资格检查的 WAL 轮转用例失败：观察器等 Home 业务确认后再读取 E2 原件，此时原件已被后台回收。失败现场保留的 A/B gzip 解压后均为 31 字节，SHA-256 均为 `2b948e5c87a9371f990c7c15bd76982af3311d0ee89bfbc051d7978319560587`，与之前独立物理提交核验的原摘要一致。首次资格检查按 NO-GO 保留，没有补写通过标记。
+
+测试提交 `a5fea0a` 尝试在快照回调取证，但目标回调没有执行，单项仍失败。最终测试提交 `920d460` 改为在既有独立物理提交前缀核验处读取两侧原件，分别校验原已提交摘要后保存测试对照字节；生产代码及 JAR 完全不变。修正单项已实际通过两侧原件自动回收、gzip 逐字节一致、双节点冷启动重放及新业务真实双副本 ACK。[单项日志](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/witness-wakeup-fixture-v3-candidate/focused-rotation/test.log)
+
+新目录完整重跑已通过 335 项安全检查、两项分区独立恢复、四项在线 LOCAL 恢复、大历史受限堆检查及四项冷启动检查，正在进入完整物理演练。仍须完成全部双向故障门禁，不能用单项结果替代资格封印，也不能据此宣称现场切换延迟已改善。[本轮完整状态](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/witness-wakeup-fixture-v3-candidate/qualification/state.json)
+
 现役 Common 配置仍是受控混合状态：Order A 新版／轮转零，Order B 新版／256 MiB，Trade A 新版／轮转零，Trade B 原版；两位见证为已合格新版。`common-release.env` 和原启动清单暂保留升级前基准，不能将其当作当前全量版本盘点。只有所有业务节点集成和回收验收完成后，才更新整套发布清单。
 
 ## 发布门禁补充：空机安装不覆盖 Trade 业务隔离
@@ -328,3 +351,5 @@ Trade A 返回后最新两分钟，十个 Robot 都有实际成交，171 组财�
 GitHub 运行 `46866985873`（根仓 `aa2cd85`、Common `a3975e5`）已经全部成功，包含双架构镜像、AMD64／ARM64 空机安装、十个有资金租户的浏览器交易及加密安装器打包。该运行尚未包含下述离线业务隔离门禁；它的成功不解除已复现的长时运行 NO-GO，也不构成对外整体发布批准。
 
 后续 `build-public-simulation-core.sh` 在 Trade 编译完成、镜像导出之前，对将要打包的真实 classes／依赖调用 `check_trade_dedupe_isolation.py`。失败时保存最小的合成测试计数／证明并进入原加密诊断流程，停止候选镜像及安装器产出。检查新增显式 `--java-home`，允许 Linux CI 使用同一构建 JDK；原 Mac 默认 JDK 8 行为保持。用现役不可变类和显式 JDK 的复验仍正确返回非零与 `NO_GO`，不是修复通过。[可重复复验](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/trade-dedupe-explicit-ci-jdk-2102/proof.json)
+
+运行 `46887773462`（根仓 `4fe64ac`）已失败于 trading-core 双架构构建步骤，后续受验安装器打包未执行；尚需核对该步骤的确切失败日志，不能仅凭任务名断定失败原因。旧运行成功不覆盖这个候选的 NO-GO。

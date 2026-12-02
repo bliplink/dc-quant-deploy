@@ -50,7 +50,7 @@ def main():
                   at=datetime.now(timezone.utc).isoformat(), application_mutations=False,
                   observer_source_sha256=digest, participants=[])
     fields = {'at_millis', 'max_entries', 'applied', 'terminalOrders',
-              'originalNewingFingerprints', 'keysByLocation'}
+              'originalNewingFingerprints', 'keysByLocation', 'index_kind'}
     for slot in ('a', 'b'):
         name = root.name + '-trade-' + slot + '-hostready'
         before = inspect(name)
@@ -73,7 +73,8 @@ def main():
             if not sep or key not in fields or key in values or not value.isdecimal():
                 raise RuntimeError('Invalid scalar occupancy observation')
             values[key] = int(value)
-        if values.keys() != fields or values['max_entries'] < 1:
+        expected = fields - ({'originalNewingFingerprints'} if values.get('index_kind') == 1 else set())
+        if values.keys() != expected or values['max_entries'] < 1 or values.get('index_kind') not in (0, 1):
             raise RuntimeError('Incomplete live occupancy observation')
         if identity(inspect(name)) != identity(before):
             raise RuntimeError('Trade process changed during observation')
@@ -88,7 +89,9 @@ def main():
     print(output)
     for node in result['participants']:
         print(node['container'], 'applied=' + str(node['applied']),
-              'terminal=' + str(node['terminalOrders']), 'limit=' + str(node['max_entries']))
+              'terminal=' + str(node['terminalOrders']),
+              ('legacy_eviction_limit=' if node['index_kind'] == 0 else 'legacy_residency_setting=')
+              + str(node['max_entries']))
 
 
 if __name__ == '__main__':

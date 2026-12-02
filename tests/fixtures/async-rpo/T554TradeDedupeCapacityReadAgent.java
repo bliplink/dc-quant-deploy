@@ -24,8 +24,17 @@ public final class T554TradeDedupeCapacityReadAgent {
         StringBuilder rows=new StringBuilder("scope=APPROXIMATE_CAPACITY_NOT_RECOVERY_AUTHORITY\n");
         rows.append("at_millis=").append(System.currentTimeMillis()).append('\n');
         rows.append("max_entries=").append(field(bean,"maxEntries")).append('\n');
-        for(String name:new String[]{"applied","terminalOrders","originalNewingFingerprints","keysByLocation"})
-            rows.append(name).append('=').append(((Map<?,?>)field(bean,name)).size()).append('\n');
+        try {
+            java.lang.reflect.Method count=type.getMethod("appliedReceiptCount");
+            rows.append("index_kind=1\n"); // disposable derived index, legacy max_entries is NOT an expiry cap
+            rows.append("applied=").append(count.invoke(bean)).append('\n');
+            rows.append("terminalOrders=").append(type.getMethod("terminalReceiptCount").invoke(bean)).append('\n');
+            rows.append("keysByLocation=").append(((java.util.Set<?>)type.getMethod("snapshotLocations").invoke(bean)).size()).append('\n');
+        } catch(NoSuchMethodException legacy) {
+            rows.append("index_kind=0\n");
+            for(String name:new String[]{"applied","terminalOrders","originalNewingFingerprints","keysByLocation"})
+                rows.append(name).append('=').append(((Map<?,?>)field(bean,name)).size()).append('\n');
+        }
         Files.write(output,rows.toString().getBytes(StandardCharsets.US_ASCII),
                 StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE);
     }
