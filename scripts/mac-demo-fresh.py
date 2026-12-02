@@ -251,13 +251,19 @@ def owned_mount(volume, subpath, target, read_only=False):
 
 def require_witness_runtime_storage(root, common_sha256):
     """Docker's flattened Mounts omits VolumeOptions.Subpath; inspect both views."""
+    expected = common_sha256 if isinstance(common_sha256, dict) else {
+        kind: common_sha256 for kind in SERVICES}
+    if (set(expected) != set(SERVICES)
+            or any(not isinstance(value, str) or not re.fullmatch(r'[a-f0-9]{64}', value)
+                   for value in expected.values())):
+        raise RuntimeError("Expected exact Common identities for both witnesses")
     names = [root.name + "-" + kind + "-witness" for kind in SERVICES]
     witnesses = json.loads(read("docker", "inspect", *names))
     if len(witnesses) != len(names):
         raise RuntimeError("Missing Common witness before fault or capacity verification")
     for (kind, service), name, witness in zip(SERVICES.items(), names, witnesses):
         if (witness["Name"] != "/" + name or not witness["State"]["Running"]
-                or witness["Config"]["Labels"].get("dc.common.jar.sha256") != common_sha256):
+                or witness["Config"]["Labels"].get("dc.common.jar.sha256") != expected[kind]):
             raise RuntimeError("Witness runtime identity differs from the qualified Common release")
         configured = witness["HostConfig"].get("Mounts") or []
         actual = witness["Mounts"]

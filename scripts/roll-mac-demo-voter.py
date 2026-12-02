@@ -27,6 +27,19 @@ ROBOT_TRAFFIC = runpy.run_path(str(HERE / "mac-demo-robot-traffic.py"))
 read, run = FRESH["read"], FRESH["run"]
 
 
+def witness_wal_budget(path):
+    # This is a generated Java properties file, not a shell env file: env_pairs
+    # deliberately excludes dotted property names such as wal.maxBytes.
+    rows = [line.strip() for line in path.read_text().splitlines()
+            if re.match(r'^\s*wal\.maxBytes(?:\s|[=:]|$)', line)]
+    if len(rows) != 1 or not re.fullmatch(r'wal\.maxBytes\s*[=:]\s*[1-9][0-9]*', rows[0]):
+        raise RuntimeError('Expected one explicit generated witness WAL byte budget')
+    value = int(re.split(r'[=:]', rows[0], maxsplit=1)[1].strip())
+    if value >= 2 ** 63:
+        raise RuntimeError('Witness WAL byte budget exceeds the existing Java runtime bound')
+    return value
+
+
 def with_wal_rotation(flags, rotation_bytes, qualified, peer_common, recovery_budget):
     """Configure the existing Common property only after peer compatibility."""
     result = list(flags)
@@ -331,7 +344,7 @@ def exercise(root, generation, kind, slot, args):
             if actual != common:
                 raise RuntimeError("Common upgrade replacement does not contain the exact qualified JAR")
     if args.common_wal_rotation_bytes is not None:
-        budget = int(FRESH["env_pairs"](root / "common/ha" / kind / "witness.properties")["wal.maxBytes"])
+        budget = witness_wal_budget(root / "common/ha" / kind / "witness.properties")
         flags = with_wal_rotation(flags, args.common_wal_rotation_bytes, qualified,
                                   common_sha(peer_name, svc), budget)
     port = int(FRESH["env_pairs"](root / "demo.env")["ZOOKEEPER_PORT"])

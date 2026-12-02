@@ -23,6 +23,20 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def local_base(base, kind):
+    # BuildKit parses FROM sha256:<id> as docker.io/library/sha256:<tag>.
+    # Give the existing immutable image a private local name and verify its
+    # resolution before using it. This changes no running container.
+    if kind not in ('order', 'trade') or not re.fullmatch(r'sha256:[a-f0-9]{64}', base):
+        raise ValueError('Expected an immutable local service base')
+    name = 'local/otc-qualified-common-base-' + kind + ':' + base.split(':')[1]
+    subprocess.run(['docker', 'image', 'tag', base, name], check=True,
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    if read('docker', 'image', 'inspect', '-f', '{{.Id}}', name) != base:
+        raise ValueError('Local base tag does not resolve to the original immutable image')
+    return name
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('generation', type=Path)
@@ -92,8 +106,9 @@ def main():
         context = output / kind
         context.mkdir()
         shutil.copyfile(output / 'common.jar', context / 'common.jar')
+        base_name = local_base(base, kind)
         (context / 'Dockerfile').write_text(
-            f'FROM {base}\nCOPY common.jar {path}\n'
+            f'FROM {base_name}\nCOPY common.jar {path}\n'
             f'LABEL dc.demo.common.upgrade.base={base} dc.common.jar.sha256={digest} '
             f'dc.common.revision={qualification["common_revision"]} '
             f'dc.common.qualification.sha256={qualification_sha}\n')
@@ -101,6 +116,8 @@ def main():
         with (output / f'{kind}-image.log').open('x') as log:
             subprocess.run(['docker', 'build', '--network', 'none', '-t', image, str(context)],
                            stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300)
+        if read('docker', 'image', 'inspect', '-f', '{{.Id}}', base_name) != base:
+            raise ValueError('Local base changed while building the qualified overlay')
         identifier = read('docker', 'image', 'inspect', '-f', '{{.Id}}', image)
         if read('docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'sha256sum', identifier, path).split()[0] != digest:
             raise ValueError('Built image differs from the qualified Common JAR')

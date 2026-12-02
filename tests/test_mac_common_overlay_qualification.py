@@ -6,6 +6,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import copy
+import runpy
+from unittest.mock import Mock, patch
 
 
 SCRIPTS = [(Path(__file__).resolve().parents[1] / ('scripts/' + name), message)
@@ -14,6 +17,29 @@ SCRIPTS = [(Path(__file__).resolve().parents[1] / ('scripts/' + name), message)
 
 
 class OverlayQualificationTest(unittest.TestCase):
+    def test_docker_reordering_preserves_complete_mount_and_environment_checks(self):
+        verify = runpy.run_path(str(SCRIPTS[1][0]))['require_same_storage_and_process']
+        original = dict(Id='old', HostConfig=dict(Binds=['a:/a:ro', 'b:/b:ro'],
+                                                 Mounts=[dict(Target='/voter', ReadOnly=True)]),
+                        Config=dict(Cmd=['java', 'OriginalWitness'], Env=['A=one', 'B=two']))
+        current = copy.deepcopy(original)
+        current['Id'] = 'new'
+        current['HostConfig']['Binds'].reverse()
+        current['Config']['Env'].reverse()
+        digest = 'd' * 64
+        with patch.dict(verify.__globals__, read=Mock(return_value=digest + ' /common.jar')):
+            verify(original, current, '/common.jar', digest)
+            for area, key, value in [('HostConfig', 'Binds', ['a:/a:rw', 'b:/b:ro']),
+                                     ('HostConfig', 'Mounts', [dict(Target='/voter', ReadOnly=False)]),
+                                     ('Config', 'Env', ['A=changed', 'B=two']),
+                                     ('Config', 'Env', ['A=one', 'A=one', 'B=two']),
+                                     ('Config', 'Cmd', ['java', 'DifferentWitness'])]:
+                changed = copy.deepcopy(current)
+                changed[area][key] = value
+                with self.subTest(area=area, key=key, value=value), self.assertRaisesRegex(
+                        RuntimeError, 'changed original storage'):
+                    verify(original, changed, '/common.jar', digest)
+
     def test_incomplete_or_tampered_qualification_cannot_run_docker_or_create_output(self):
         for failure in ('missing-state', 'running', 'changed-jar', 'failed-physical'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:

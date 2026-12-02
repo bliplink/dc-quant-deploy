@@ -88,7 +88,7 @@ def require_client_ack_policy(root, release):
     return selected
 
 
-def require_strict_demo(root, check_space=True):
+def require_strict_demo(root, check_space=True, *, witness_common_sha256=None):
     active = subprocess.check_output(
         ["docker", "inspect", "-f", '{{index .Config.Labels "com.docker.compose.project"}}',
          "dc-saas-gateway", "dc-saas-mysql", "dc-saas-robotsvr"], text=True, timeout=20).splitlines()
@@ -98,7 +98,8 @@ def require_strict_demo(root, check_space=True):
     if active != [root.name] * 3 or not FRESH["verified_common_release"](release):
         raise RuntimeError("The exact verified Mac Demo must be active")
     require_client_ack_policy(root, release)
-    FRESH["require_witness_runtime_storage"](root, release["common_sha256"])
+    FRESH["require_witness_runtime_storage"](root, release["common_sha256"]
+                                             if witness_common_sha256 is None else witness_common_sha256)
     if FRESH["read"]("uname", "-s") != "Darwin" or FRESH["read"]("docker", "context", "show") != "colima":
         raise RuntimeError("Expected the original Mac Colima context")
     if check_space:

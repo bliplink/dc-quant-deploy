@@ -66,11 +66,25 @@ def launch_flags(old, name):
     return flags
 
 
+def require_same_storage_and_process(old, new, path, digest):
+    # Docker may reorder these lists while merging image and run config.
+    # Compare complete values, preserving duplicates, rather than weakening
+    # the check to environment key names or mount destinations.
+    if (sorted(new['HostConfig']['Binds'] or []) != sorted(old['HostConfig']['Binds'] or [])
+            or new['HostConfig']['Mounts'] != old['HostConfig']['Mounts']
+            or new['Config']['Cmd'] != old['Config']['Cmd']
+            or sorted(new['Config']['Env']) != sorted(old['Config']['Env'])
+            or read('docker', 'exec', new['Id'], 'sha256sum', path).split()[0] != digest):
+        raise RuntimeError('Qualified witness changed original storage, invocation or bytes')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('generation', type=Path)
     parser.add_argument('candidate', type=Path)
     parser.add_argument('images', type=Path)
+    parser.add_argument('--resume', type=Path,
+                        help='Observe an existing replacement and continue the untouched witness')
     args = parser.parse_args()
     candidate = args.candidate.resolve(strict=True)
     state_file = candidate / 'qualification/state.json'
@@ -96,12 +110,49 @@ def main():
             or images['previous_common_sha256'] != release['common_sha256']
             or images['qualification_sha256'] != hashlib.sha256(state_file.read_bytes()).hexdigest()):
         raise ValueError('Common images differ from the complete original qualification')
-    runpy.run_path(str(HERE / 'verify-mac-demo-robot-capacity.py'))['require_strict_demo'](root)
-    fresh['require_witness_runtime_storage'](root, release['common_sha256'])
+    record = None
+    if args.resume:
+        evidence = args.resume.resolve(strict=True)
+        if (evidence.name != 'evidence.json' or evidence.parent.parent != root
+                or not evidence.parent.name.startswith('qualified-common-witnesses-')):
+            raise ValueError('Resume requires original local witness maintenance evidence')
+        record = json.loads(evidence.read_text())
+        if (record.get('status') != 'NO_GO' or record.get('common_sha256') != digest
+                or record.get('qualification') != str(state_file)
+                or not record.get('participants')
+                or len(record['participants']) > 2
+                or len({row['service'] for row in record['participants']}) != len(record['participants'])
+                or any(row['service'] not in fresh['SERVICES'] for row in record['participants'])):
+            raise ValueError('Resume evidence differs from the qualified witness maintenance')
+        output = evidence.parent
+        backup = output / ('before-resume-' + datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S') + '.json')
+        with backup.open('x') as file:
+            json.dump(record, file, indent=2)
+    else:
+        fresh['require_witness_runtime_storage'](root, release['common_sha256'])
+    expected_witnesses = {kind: digest if record and any(
+        row['service'] == kind and row.get('replacement_id') for row in record['participants'])
+        else release['common_sha256'] for kind in fresh['SERVICES']}
+    # Both identities are anchored in the complete qualification and original
+    # maintenance evidence above. Keep every existing strict/ACK/storage check.
+    runpy.run_path(str(HERE / 'verify-mac-demo-robot-capacity.py'))['require_strict_demo'](
+        root, witness_common_sha256=expected_witnesses)
     plans = []
     for kind, service in fresh['SERVICES'].items():
         name = root.name + '-' + kind + '-witness'
         old = inspect(name)
+        prior = next((row for row in record['participants'] if row['service'] == kind), None) if record else None
+        if prior:
+            if (not prior.get('replacement_id') or old['Id'] != prior['replacement_id']
+                    or not old['State']['Running'] or old['RestartCount']):
+                raise ValueError('Existing replacement is uncertain; preserve both signers without restarting')
+            original = json.loads((output / (kind + '-original-private.json')).read_text())
+            retained = inspect(prior['retained_name'])
+            if (retained['Id'] != prior['original_id'] or retained['Id'] != original['Id']
+                    or retained['State']['Running'] or retained['HostConfig']['RestartPolicy']['Name'] != 'no'):
+                raise ValueError('Original witness must remain stopped and retained')
+            launch_flags(old, name)
+            old = original
         image = images['images'][kind]['image']
         base = images['images'][kind]['base']
         if not re.fullmatch(r'sha256:[a-f0-9]{64}', image) or old['Image'] != base:
@@ -119,10 +170,16 @@ def main():
             voter = root.name + '-' + kind + '-' + slot + '-hostready'
             if read('docker', 'exec', voter, 'sha256sum', path).split()[0] != release['common_sha256']:
                 raise ValueError('Upgrade witnesses before replacing any original voter')
-        plans.append((kind, name, old, image, path, launch_flags(old, name)))
+        if prior:
+            current = inspect(prior['replacement_id'])
+            if current['Image'] != image:
+                raise ValueError('Existing witness has a different qualified image')
+            require_same_storage_and_process(old, current, path, digest)
+        plans.append((kind, name, old, image, path, launch_flags(old, name), prior))
     os.umask(0o077)
-    output = Path(tempfile.mkdtemp(prefix='qualified-common-witnesses-', dir=root))
-    record = dict(status='NO_GO', common_sha256=digest, qualification=str(state_file), participants=[])
+    if record is None:
+        output = Path(tempfile.mkdtemp(prefix='qualified-common-witnesses-', dir=root))
+        record = dict(status='NO_GO', common_sha256=digest, qualification=str(state_file), participants=[])
 
     def save():
         temporary = output / 'evidence.pending'
@@ -130,7 +187,12 @@ def main():
         temporary.replace(output / 'evidence.json')
 
     save()
-    for kind, name, old, image, path, flags in plans:
+    for kind, name, old, image, path, flags, prior in plans:
+        if prior:
+            # Observation only. Do not stop, rename or launch either signer.
+            prior['stage'] = 'same-storage-qualified-witness-started'
+            save()
+            continue
         retained = name + '-retained-' + datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')
         (output / (kind + '-original-private.json')).write_text(json.dumps(old, indent=2) + '\n')
         entry = dict(service=kind, original_id=old['Id'], retained_name=retained, stage='before-stop')
@@ -158,12 +220,7 @@ def main():
             else:
                 raise RuntimeError('Qualified witness did not enter its existing Common entrypoint')
             new = inspect(identifier)
-            if (new['HostConfig']['Binds'] != old['HostConfig']['Binds']
-                    or new['HostConfig']['Mounts'] != old['HostConfig']['Mounts']
-                    or new['Config']['Cmd'] != old['Config']['Cmd']
-                    or new['Config']['Env'] != old['Config']['Env']
-                    or read('docker', 'exec', identifier, 'sha256sum', path).split()[0] != digest):
-                raise RuntimeError('Qualified witness changed original storage, invocation or bytes')
+            require_same_storage_and_process(old, new, path, digest)
             entry['stage'] = 'same-storage-qualified-witness-started'
             save()
         except Exception:

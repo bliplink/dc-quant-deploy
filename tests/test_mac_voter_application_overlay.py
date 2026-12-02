@@ -13,6 +13,21 @@ VERIFY=next(node for node in ast.walk(TREE) if isinstance(node,ast.FunctionDef) 
 
 
 class WalRotationCompatibilityTest(unittest.TestCase):
+    def test_recovery_budget_reads_the_actual_dotted_java_property(self):
+        context = dict(re=re)
+        node = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name == 'witness_wal_budget')
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])),
+                     'actual-witness-budget', 'exec'), context)
+        read_budget = context['witness_wal_budget']
+        path = Mock()
+        path.read_text.return_value = '# original generated configuration\nzk.hosts=local\nwal.maxBytes=8589934592\n'
+        self.assertEqual(8 * 1024 ** 3, read_budget(path))
+        for content in ('', 'wal.maxBytes=1\nwal.maxBytes=2\n', 'wal.maxBytes=-1\n',
+                        'wal.maxBytes=12oops\n', 'wal.maxBytes=9223372036854775808\n'):
+            path.read_text.return_value = content
+            with self.subTest(content=content), self.assertRaises(RuntimeError):
+                read_budget(path)
+
     def setUp(self):
         context = dict(shlex=__import__('shlex'))
         node = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name == 'with_wal_rotation')

@@ -240,16 +240,25 @@ class WitnessMountFidelityTest(unittest.TestCase):
                                    'ReadOnly': True, 'VolumeOptions': {'Subpath': service + '/' + service + slot}})
                 visible.append({'Type': 'volume', 'Name': self.root.name + '-ready', 'Destination': target, 'RW': False})
             self.witnesses.append({'Name': '/' + self.root.name + '-' + kind + '-witness',
-                                   'State': {'Running': True}, 'Config': {'Labels': {'dc.common.jar.sha256': 'exact'}},
+                                   'State': {'Running': True}, 'Config': {'Labels': {'dc.common.jar.sha256': 'a' * 64}},
                                    'HostConfig': {'Mounts': configured}, 'Mounts': visible})
 
-    def check(self, values):
+    def check(self, values, expected='a' * 64):
         function = FRESH['require_witness_runtime_storage']
         with patch.dict(function.__globals__, read=Mock(return_value=json.dumps(values))):
-            function(self.root, 'exact')
+            function(self.root, expected)
 
     def test_exact_original_subpaths_are_accepted(self):
         self.check(self.witnesses)
+
+    def test_mixed_upgrade_requires_each_exact_witness_identity(self):
+        changed = copy.deepcopy(self.witnesses)
+        changed[0]['Config']['Labels']['dc.common.jar.sha256'] = 'b' * 64
+        self.check(changed, {'order': 'b' * 64, 'trade': 'a' * 64})
+        with self.assertRaisesRegex(RuntimeError, 'runtime identity'):
+            self.check(changed, {'order': 'a' * 64, 'trade': 'b' * 64})
+        with self.assertRaisesRegex(RuntimeError, 'exact Common identities'):
+            self.check(changed, {'order': 'b' * 64})
 
     def test_flattening_to_the_whole_volume_is_rejected_even_when_read_only(self):
         changed = copy.deepcopy(self.witnesses)
