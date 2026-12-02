@@ -140,6 +140,7 @@ def main():
                 raise ValueError("Invalid installation receipt")
             if inventory(generation) != state["runningImages"]:
                 raise RuntimeError("Running images differ from the original installation receipt")
+            install_snapshot_archive(generation)
             if receipt.exists() and "tenants" in state:
                 if simulation_tenants.funded(state["tenants"]) != 10:
                     raise RuntimeError("The installation exists; fewer than ten funded makers are actively quoting")
@@ -165,7 +166,13 @@ def main():
         simulation.install(out, control_only=False)
         state = {"generation": out.name, "deploymentRevision": revision, "runningImages": inventory(out.name)}
         write_receipt(checkpoint, state)
+        install_snapshot_archive(out.name)
         finish_tenants(base, state)
+
+
+def install_snapshot_archive(generation):
+    subprocess.run([sys.executable, str(SCRIPTS / 'install-common-snapshot-archive.py'), generation,
+                    '--zookeeper', simulation.ZK_ADDRESS], check=True)
 
 
 def write_receipt(path, state):
