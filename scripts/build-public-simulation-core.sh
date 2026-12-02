@@ -47,6 +47,19 @@ if ! MAC_DEMO_COMMON_SOURCE="$root/sources/common" MAC_DEMO_MAVEN="$(command -v 
 fi
 test "$(cat "$work/fault-results/status")" = PASS
 echo "Common physical fault qualification passed: $common_sha"
+reclaim_labels=()
+reclaim_sha="$(python3 - "$work/fault-results/verification.seal.json" "$common_sha" <<'PYRECLAIM'
+import json
+import sys
+seal = json.load(open(sys.argv[1]))
+if seal["common_sha256"] != sys.argv[2]:
+    raise SystemExit("Physical qualification belongs to another Common JAR")
+print(sys.argv[2] if isinstance(seal.get("automatic_wal_rotation_and_raw_reclaim"), dict) else "")
+PYRECLAIM
+)"
+if [[ -n "$reclaim_sha" ]]; then
+  reclaim_labels=(--label "dc.common.wal.reclaim.p0.sha256=$reclaim_sha")
+fi
 test_keys="$(python3 - "$root" "$work" <<'PYKEYS'
 import os
 from pathlib import Path
@@ -103,6 +116,7 @@ PYBUILD
     --build-arg "COMMON_REVISION=$common_ref" --build-arg "COMMON_JAR_SHA256=$common_sha" \
     --build-arg "COMMON_GAV=io.github.bliplink:$(basename "${common[0]}" .jar | sed 's/^com.app.common-/com.app.common:/')" \
     --label "org.opencontainers.image.revision=$pin" --label "dc.common.jar.sha256=$common_sha" --label "dc.common.p0.sha256=$common_sha" \
+    "${reclaim_labels[@]}" \
     --tag "otc-simulation/$module:$pin" --output "type=oci,dest=$archive" "$src"
   python3 "$root/scripts/verify-simulation-oci.py" "$archive" "$pin"
   mv "$archive" "$dest/$module-$pin.oci.tar"

@@ -158,13 +158,9 @@ def main():
         images = {kind: simulation.image(kind) for kind in sorted(set(simulation.APPS.values()) | {"order", "trade"})}
         common_digests = set()
         for kind in ("order", "trade", "market-data", "gateway"):
-            digest = call("docker", "image", "inspect", "-f", '{{index .Config.Labels "dc.common.jar.sha256"}}', images[kind])
-            qualified = call("docker", "image", "inspect", "-f", '{{index .Config.Labels "dc.common.p0.sha256"}}', images[kind])
-            if not re.fullmatch("[a-f0-9]{64}", digest) or qualified != digest:
-                raise RuntimeError(f"{kind} image has no matching physical recovery qualification")
-            common_digests.add(digest)
+            common_digests.add(simulation.common_image_qualification(images[kind]))
         if len(common_digests) != 1:
-            raise RuntimeError("Core services use different qualified Common builds")
+            raise RuntimeError("Core services use different qualified Common builds or WAL reclaim capabilities")
         out = base / datetime.now(timezone.utc).strftime("sim-demo-%Y%m%d-%H%M%S")
         simulation.install(out, control_only=False)
         state = {"generation": out.name, "deploymentRevision": revision, "runningImages": inventory(out.name)}

@@ -69,6 +69,29 @@ def image(kind):
     return ref
 
 
+def common_image_qualification(ref):
+    labels = json.loads(call("docker", "image", "inspect", "-f", "{{json .Config.Labels}}", ref)) or {}
+    digest = labels.get("dc.common.jar.sha256", "")
+    if not re.fullmatch(r"[a-f0-9]{64}", digest) or labels.get("dc.common.p0.sha256") != digest:
+        raise RuntimeError("Core image has no matching physical recovery qualification")
+    reclaim = labels.get("dc.common.wal.reclaim.p0.sha256")
+    if reclaim is not None and reclaim != digest:
+        raise RuntimeError("WAL reclaim qualification belongs to another Common JAR")
+    return digest, reclaim == digest
+
+
+def wal_rotation_environment(settings, qualified):
+    result = list(settings)
+    if qualified:
+        if any("-Dcommon.strict.wal.rotationBytes" in setting for setting in result):
+            raise RuntimeError("Conflicting automatic WAL rotation setting")
+        indexes = [i for i, setting in enumerate(result) if setting.startswith("JAVA_OPTS=")]
+        if len(indexes) != 1:
+            raise RuntimeError("Automatic WAL rotation needs one unambiguous JAVA_OPTS")
+        result[indexes[0]] += " -Dcommon.strict.wal.rotationBytes=268435456"
+    return result
+
+
 def environment(out, include_apps=True):
     runtime = out / "runtime"
     values = common.env_pairs(ROOT / ".env.example")
@@ -245,6 +268,10 @@ def install(out, control_only):
 
 def run_core(out, compose, refs, roots, control, namespace, tool):
     pairs = [(kind, slot) for kind in common.SERVICES for slot in common.SLOTS]
+    qualifications = {common_image_qualification(ref) for ref in refs.values()}
+    if len(qualifications) != 1:
+        raise RuntimeError("Order and Trade need the same qualified Common runtime and WAL reclaim capability")
+    common_sha, wal_reclaim_qualified = qualifications.pop()
     for key in common.VOLUMES:
         call("docker", "volume", "create", "--label", f"otc.mac.demo.generation={out.name}", f"{out.name}-{key}")
     signers = out / "common/physical-signers"
@@ -281,6 +308,7 @@ def run_core(out, compose, refs, roots, control, namespace, tool):
         java = common.client_ack_environment(
             [f"JAVA_OPTS=-Xms128m {heap} -Djava.security.auth.login.config=/srv/dc/control/jaas.ini"],
             "STRICT_QUORUM")
+        java = wal_rotation_environment(java, phase == "hostready" and wal_reclaim_qualified)
         for setting in common.low_pause_gc_environment(common.gc_observation_environment(java)):
             flags.extend(["-e", setting])
         call("docker", "run", "-d", "--network", "host", "--name", name, *common.DOCKER_LOG_OPTIONS,
@@ -372,10 +400,6 @@ def run_core(out, compose, refs, roots, control, namespace, tool):
              "-cp", f"/srv/dc/dc/{service}/lib/*", "com.app.common.replication.CommonCertifiedFirstReadyE2WitnessProcess",
              f"{common.HA_WITNESS_SETTINGS}/witness.properties")
         wait_marker(name, "COMMON_FIRST_READY_E2_WITNESS_STARTED service=" + service)
-    common_sha = call("docker", "image", "inspect", "-f", '{{index .Config.Labels "dc.common.p0.sha256"}}',
-                      refs["order"])
-    if not re.fullmatch(r"[0-9a-f]{64}", common_sha):
-        raise RuntimeError("Missing qualified Common identity")
     common.require_witness_runtime_storage(out, common_sha)
     # The MD process installs its Order subscriptions during startup. Both
     # physical Order publishers must be registered before the first subscribe.
