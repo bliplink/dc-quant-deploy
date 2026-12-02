@@ -1,14 +1,14 @@
 # Common 主快照自动归档
 
-## 当前运行与发布状态（2026-12-02 19:47）
+## 当前运行与发布状态（2026-12-02 20:37）
 
 | 项目 | 已核实状态 |
 | --- | --- |
-| 原 Mac 十租户 | Order A 更新后补充复核十 Robot／400 报价、131 组财务成交、402 条过账，配对差异零；16:45–17:01 的交易退化证据保留 |
-| 四个 Order／Trade 投票者 | Order A 使用合格新 Common、B 及 Trade 两侧仍为原版；四进程实际角色／写权限复核通过，正受控更新 Order B，业务集成未完成 |
+| 原 Mac 十租户 | Trade A 追平后十 Robot／400 报价、171 组财务成交、514 条过账，配对差异零；本轮接管连续性失败，不能称为维护验收全部通过 |
+| 四个 Order／Trade 投票者 | Order A／B 和 Trade A 使用新 Common；Trade B 仍为原版，暂不继续替换。两服务已恢复全部 256 严格 Home，保留混合版本维护状态 |
 | 公网交互 | 0.01 双向开平、手续费／盈亏／提现幂等、撤单及十租户 PC／手机 K 线已通过 |
-| 自动主快照归档 | 已启用，19:40 批次成功；Mac 83 GiB、Colima 104 GiB 可用（18:21 采样） |
-| 自动 WAL 轮转与冗余原件回收 | 18:44 完整串行 P0 和证据封印复核通过；两侧见证已更新，投票者集成及现役回收尚未完成 |
+| 自动主快照归档 | 已启用，20:31 批次成功；Mac 76 GiB、Colima 98 GiB 可用（19:50 采样） |
+| 自动 WAL 轮转与冗余原件回收 | 18:44 的候选 P0 通过；原 Order B 开启 256 MiB 参数，尚未观察到原件回收事件。Trade 集成及两服务回收验收均未完成 |
 | 全部历史 WAL 容量上限 | 尚未完成；不能把压缩原始副本当作全部压缩历史及提交索引均已删除 |
 | Trade 业务去重隔离 | 已复现节点级淘汰受其他租户处理顺序影响；长期多租户稳定性仍为 NO-GO，详见文末离线验收 |
 | 性能目标 | 尚未通过持续 1,000 笔／秒、端到端 P99≤20 ms；14:56 观察 P99 148.5 ms，含后台资格负载 |
@@ -308,3 +308,17 @@ Order A 已在原卷更换为合格 Common `bfe6982c…`，业务类及其他 JA
 之后另做只读补验：原 A、新 A、原 B 身份符合更新记录，Robot 身份未变；Order 当前 256 分区逐条等于原演练严格 Home 终态；Trade 也为 256 严格 Home；四个真实 JVM 各安装 256 角色、开放 128 写分区、恢复保留数为零；512 组物理文件重算仍一致。十租户新的两分钟财务复核通过，131 组成交、402 条过账无差异。Trade B 的历史重启计数仍为原记录中的 1，进程启动时间未变化，不将其说成零重启。
 
 [原始失败记录](/Users/kong/.opentradingcore/mac-demo-20261201-232636/ha-order-a-term-j4oki3c8/evidence.json)；[历史流量及财务补证](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/order-a-robot-business-review/proof.json)；[独立物理与十租户补验](/Users/kong/.opentradingcore/mac-demo-20261201-232636/order-a-final-supplement-6ydjnltu/proof.json)。原始失败记录和两份补证共同说明 A 可继续本次滚动维护；不宣告整套业务 HA／性能或长期容量通过。观察器 12 项回归及滚动脚本 22 项回归通过。接下来先更新 B，只有物理对端也已升级才能开启非零轮转。
+
+## 2026 年 12 月 2 日 Order B 完成、Trade A 连续性失败
+
+Order B 的原卷更新完成，状态 `COMMON_PHYSICAL_AND_ROBOT_TRAFFIC_PASS`。A 接管全部分区耗时 130.377 秒，B 返回全部严格 Home 耗时 497.262 秒；512 组 WAL／恢复镜像无差异。接管窗口成交最大间隔 95.924 秒，返回窗口 19.679 秒，双方手续费及盈亏过账通过。更新后十租户复核 189 组财务成交、574 条流水无差异。[Order B 证据](/Users/kong/.opentradingcore/mac-demo-20261201-232636/ha-order-b-term-gm80jh0s/evidence.json)
+
+Trade A 更新时，原版 B 接管全部分区用了 227.825 秒；新 A 返回全部严格 Home 用了 719.322 秒，512 组物理文件一致。但是实际租户 A3W2CG／P044 从停止 A 到新报价等待 112.916 秒，到首笔 IOC／实际成交等待 117.030／117.066 秒，超过原 100 秒连续性门槛。因此原演练保留 `stage=failed`，**不得改成通过或提高阈值**。[原始失败证据](/Users/kong/.opentradingcore/mac-demo-20261201-232636/ha-trade-a-term-deuvs6jm/evidence.json)
+
+只读时间线显示，P044 在 11:57:59.808 UTC 获得单副本授权，0.16 秒后收到新报价；主要等待发生在 Common 接管控制阶段。窗口内后续 23 笔成交具有原始 LOCAL 资金提交，A 返回后已逐一核对原财务坐标和完整双方过账。该复核只证明资金处理收敛，不能消除 117 秒可用性失败。[修正后的完整时间线](/Users/kong/.opentradingcore/mac-demo-20261201-232636/ha-trade-a-term-deuvs6jm/takeover-gap-readonly-v2.json)；[23 笔成交财务核验](/Users/kong/.opentradingcore/mac-demo-20261201-232636/ha-trade-a-term-deuvs6jm/local-executions-post-return-financial-review.json)
+
+Trade A 返回后最新两分钟，十个 Robot 都有实际成交，171 组财务成交、514 条过账配对无差异，投影年龄 2 秒。[现场复核](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/live-business-after-trade-a-physical-return.json)。当前不追加 Trade B 故障或 A 轮转参数更换；先保留已恢复的业务，独立处理控制等待。
+
+冻结的调度候选 `f2b0725`／JAR `525deba3002c82a152fb78dbfa92fd0b5af5b73e69dc62826e984def390f913c` 只让独立见证收到清单变更时，在原冷线程合并排队重试；每次仍走原物理、RSA、WAL、隔离核验，保留 250 毫秒轮询作为证据文件尚未发布或订阅不可用的后备。没有增设业务恢复协议、签名判据、控制开关或 ACK 例外。6 项单测通过，新增纳入完整安全门禁；完整 P0 正在独立串行复验，**尚未证明现场接管耗时改善，未部署**。[候选资格进度](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/witness-wakeup-candidate/qualification/state.json)
+
+现役 Common 配置仍是受控混合状态：Order A 新版／轮转零，Order B 新版／256 MiB，Trade A 新版／轮转零，Trade B 原版；两位见证为已合格新版。`common-release.env` 和原启动清单暂保留升级前基准，不能将其当作当前全量版本盘点。只有所有业务节点集成和回收验收完成后，才更新整套发布清单。
