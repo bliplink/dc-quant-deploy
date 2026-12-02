@@ -130,3 +130,11 @@ Common 候选 `767584a` 在独立目录验证了从严格双副本换代检查�
 13:54，只读读取两侧最新原始快照并逐份核对 SHA-256，11 个分区合计保留 286,097 条客户请求号记录，超过节点级默认受理上限 200,000。两侧运行时还保留对方主分区的记录，因此不能把单侧主分区计数当作节点总量。十个 Robot 均报告 `ORDER_BUSY_RETRYABLE`。24 小时去重保留期尚未到，不能为恢复报价而提前删除记录。[只读容量凭据](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/order-snapshot-admission-capacity-1354.json)
 
 本机和模拟安装配置将上限改为 600,000，明确保留 86,400,000 毫秒。该值按当前十租户自然流量预留约一天的请求号容量，不是生产吞吐承诺；达到上限仍拒绝新请求，已有去重记录和撤单路径保留。先用原已验证 Common 对 Order A 做受控滚动更新，全部物理双副本追平且原 WAL/镜像一致后再更新 B；当前 JVM 堆和容器内存上限不变。配置备份及变更摘要保存在现役部署目录 `order-admission-capacity-20261202-1355`。完成更新后仍须重新核对十租户报价、成交、财务和实际内存。
+
+14:01，用只读诊断核对 B 的实际运行时：`entries=286097`、`maxEntries=200000`、`retentionMillis=86400000`、`availableNewLanes=8`、`pendingBooks=0`。这确认当前新单被去重容量上限拒绝；它不能解释更早的控制授权故障。接管会令一个节点承载全部分区的历史，容量预算必须覆盖全量，不能只按平时一半主分区计算。A 的新进程已读入 600,000 上限，仍在恢复历史。[运行时容量观察](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/order-capacity-observer-1401/cached-b.txt)
+
+### 原卷 Common 升级准备
+
+滚动维护工具新增显式 `--qualified-common` 参数。候选必须通过 `require_complete_qualification` 的精确 JAR 全门禁；两个见证必须先使用该版本并保留原只读投票者卷挂载。每个 Common 升级镜像还必须保留原镜像的业务类、Shared 及其他库的实际 SHA-256，以及入口、启动环境、工作目录和用户。逐台更新仍使用原真实租约、见证接管、自动追平和原 WAL/镜像一致性检查，没有新增 READY 或写入授权。普通业务更新继续要求原 Common 字节完全一致。15 项发布守卫回归通过，完整故障结果目录尚未生成时，真实发布检查拒绝候选。
+
+另行从实际运行 JAR 和冻结候选读取 class 文件，核对 584 个公共类的公共／受保护成员描述符及修饰符，没有发现缺失。这只证明本次静态 API 保留，不能替代网络兼容性及真实混合版本维护验收。[二进制 API 核对](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/common-binary-api-comparison-1410.json)

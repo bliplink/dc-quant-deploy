@@ -13,14 +13,19 @@ VERIFY=next(node for node in ast.walk(TREE) if isinstance(node,ast.FunctionDef) 
 
 
 class OverlayTest(unittest.TestCase):
-    def check(self,kind,labels,wrong_jar=False):
+    def check(self,kind,labels,wrong_jar=False,qualified=False,changed_business=False,changed_env=False):
         def read(*args):
             if args[1:3]==('image','inspect'):
-                return json.dumps([{'Config':{'Labels':labels}}])
-            value='a'*64 if 'common' in args[-1] else 'b'*64
+                candidate=args[-1]=='candidate-image'
+                return json.dumps([{'Config':{'Labels':labels if candidate else {},
+                    'Env':['changed'] if changed_env and candidate else []}}])
+            value=('f'*64 if qualified else 'a'*64) if 'common' in args[-1] else 'b'*64
             return ('c'*64 if wrong_jar else value)+'  '+args[-1]
         context=dict(json=json,re=re,image='base-image',approved_overlays=set(),
                      kind=kind,svc='OrderSvr' if kind=='order' else 'TradeSvr',read=read,
+                     qualified={'common_revision':'e'*40} if qualified else None,
+                     common='f'*64 if qualified else 'a'*64,base_content={},
+                     content_without_common=lambda image:['changed' if changed_business and image=='candidate-image' else 'original'],
                      image_meta={'common_sha256':'a'*64,'shared_sha256':'b'*64})
         exec(compile(ast.fix_missing_locations(ast.Module(body=[VERIFY],type_ignores=[])),
                      'actual-overlay-guard','exec'),context)
@@ -45,6 +50,29 @@ class OverlayTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.check('trade',{'dc.demo.recovery.base':'base-image',
                                'dc.demo.recovery.trade.application.sha256':'d'*64},True)
+
+    def common_labels(self):
+        return {'dc.demo.common.upgrade.base':'base-image','dc.common.revision':'e'*40,
+                'dc.common.jar.sha256':'f'*64}
+
+    def test_qualified_common_only_upgrade_preserves_business_and_dependencies(self):
+        for kind in ('order','trade'):
+            self.check(kind,self.common_labels(),qualified=True)
+
+    def test_common_upgrade_label_cannot_replace_qualification(self):
+        with self.assertRaises(RuntimeError):
+            self.check('order',self.common_labels())
+
+    def test_common_upgrade_cannot_include_business_or_launch_environment_changes(self):
+        for mutation in ('changed_business','changed_env','wrong_jar'):
+            with self.subTest(mutation=mutation), self.assertRaises(RuntimeError):
+                self.check('order',self.common_labels(),qualified=True,**{mutation:True})
+
+    def test_common_upgrade_requires_the_exact_original_base_and_qualified_revision(self):
+        for key in ('dc.demo.common.upgrade.base','dc.common.revision'):
+            labels=self.common_labels();labels[key]='unreviewed'
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                self.check('trade',labels,qualified=True)
 
 
 class LateLocalCensusTest(unittest.TestCase):

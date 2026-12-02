@@ -137,6 +137,8 @@ def main():
     parser.add_argument("--robot-location", help="Track this existing Robot tenant across the fault")
     parser.add_argument("--resume", type=Path, help="Continue a failed exercise from its witnessed LOCAL or already-started return")
     parser.add_argument("--replacement-image", help="Use a reviewed application overlay with the exact original Common and shared JARs")
+    parser.add_argument("--qualified-common", type=Path,
+                        help="Allow only this fully qualified Common candidate in a Common-only image replacement")
     args = parser.parse_args()
     root = args.generation.resolve(strict=True)
     generation, kind, slot = root.name, args.service, args.slot
@@ -150,6 +152,8 @@ def main():
         raise RuntimeError("Robot location requires an exact tenant identifier and --robot-traffic")
     if args.resume and (args.business_mode or args.robot_traffic):
         raise RuntimeError("A fresh rollout is required for the pre-fault business baseline")
+    if args.qualified_common and not args.replacement_image:
+        raise RuntimeError("A Common upgrade requires its exact replacement image")
     os.umask(0o077)
     with (root.parent / ".mac-demo-fresh.lock").open("a") as lock:
         try:
@@ -170,7 +174,20 @@ def exercise(root, generation, kind, slot, args):
         raise RuntimeError("A passed Common build is required for a real Mac voter replacement")
     client_ack_policy = FRESH["selected_client_ack_policy"](
         image_meta, image_meta.get("client_ack_policy", "STRICT_QUORUM"))
-    FRESH["require_witness_runtime_storage"](root, image_meta["common_sha256"])
+    original_common = image_meta["common_sha256"]
+    qualified = None
+    if args.qualified_common:
+        candidate = args.qualified_common.resolve(strict=True)
+        state = json.loads((candidate / "qualification/state.json").read_text())
+        qualified = runpy.run_path(str(HERE / "qualify-mac-common-candidate.py"))[
+            "require_complete_qualification"](candidate, Path(state["physical_result"]))
+        if qualified["common_sha256"] == original_common:
+            raise RuntimeError("Use the original application rollout for an unchanged Common JAR")
+    common = qualified["common_sha256"] if qualified else original_common
+    # All witnesses are upgraded before the first mixed-version voter return.
+    # Existing storage ownership checks remain mandatory, including read-only
+    # voter subpaths. This command never replaces or grants a witness itself.
+    FRESH["require_witness_runtime_storage"](root, common)
     for service in ("zookeeper", "gateway"):
         item = inspect("dc-saas-" + service)
         if not item or not item["State"]["Running"] or item["Config"]["Labels"].get("com.docker.compose.project") != generation:
@@ -204,22 +221,47 @@ def exercise(root, generation, kind, slot, args):
                              for value in flags[i:i + 2])
     if recorded_logging and recorded_logging != log_options:
         raise RuntimeError("Unexpected recorded Mac voter logging options")
-    common = image_meta["common_sha256"]
     approved_overlays = set()
+
+    def content_without_common(derived):
+        # A Common-only upgrade must retain the exact application, shared
+        # library, other libraries and image launch environment. Labels alone
+        # cannot establish that the business code is unchanged.
+        return read("docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", derived,
+                    "-c", 'set -eu; cd "$1"; test -z "$(find classes ! -type f ! -type d -print)"; '
+                    'find classes -type f -exec sha256sum {} +; '
+                    'for f in lib/*.jar; do case "$f" in lib/com.app.common-mac-demo.jar) ;; '
+                    '*) test -f "$f"; test ! -L "$f"; sha256sum "$f";; esac; done',
+                    "--", f"/srv/dc/dc/{svc}").splitlines()
+
+    base_content = {}
 
     def verify_overlay(derived, running_container=None, permit_gateway_overlay=False):
         if derived == image or derived in approved_overlays:
             return
         config = json.loads(read("docker", "image", "inspect", derived))[0]["Config"]
         labels = config.get("Labels") or {}
+        is_common_upgrade = bool(qualified and labels.get("dc.common.jar.sha256") == common)
+        if is_common_upgrade:
+            if (labels.get("dc.demo.common.upgrade.base") != image
+                    or labels.get("dc.common.revision") != qualified["common_revision"]):
+                raise RuntimeError("Common replacement does not identify its exact original image and qualified revision")
+            original_config = json.loads(read("docker", "image", "inspect", image))[0]["Config"]
+            if any(config.get(key) != original_config.get(key)
+                   for key in ("Entrypoint", "Cmd", "Env", "WorkingDir", "User")):
+                raise RuntimeError("Common replacement changed the original application launch environment")
+            if "lines" not in base_content:
+                base_content["lines"] = sorted(content_without_common(image))
+            if sorted(content_without_common(derived)) != base_content["lines"]:
+                raise RuntimeError("Common replacement changed application or non-Common library bytes")
         application_patch = (labels.get(f"dc.demo.recovery.{kind}.application.sha256")
                              or (labels.get("dc.demo.recovery.callback.sha256", "") if kind == "order" else ""))
-        if (labels.get("dc.demo.recovery.base") != image
+        if (not is_common_upgrade and (labels.get("dc.demo.recovery.base") != image
                 or not permit_gateway_overlay
-                and not re.fullmatch("[a-f0-9]{64}", application_patch)):
+                and not re.fullmatch("[a-f0-9]{64}", application_patch))):
             raise RuntimeError("Application overlay does not identify its exact approved base and change")
         for key, jar in (("common_sha256", "com.app.common"), ("shared_sha256", "com.app.dc")):
-            expected = image_meta.get(key)
+            expected = common if is_common_upgrade and key == "common_sha256" else image_meta.get(key)
             path = f"/srv/dc/dc/{svc}/lib/{jar}-mac-demo.jar"
             if running_container:
                 result = read("docker", "exec", running_container, "sha256sum", path)
@@ -234,15 +276,22 @@ def exercise(root, generation, kind, slot, args):
         item = old if container == name else survivor if container == peer_name else inspect(container)
         retired_input = container == name and args.resume is not None and not observing_return
         if (not item or item["State"]["Running"] == retired_input
-                or container == witness_name and item["Image"] != image
+                or container == witness_name and not qualified and item["Image"] != image
                 or item["Config"]["Labels"].get("otc.mac.demo.generation") != generation
-                or not retired_input and common_sha(container, svc) != common):
+                or not retired_input and common_sha(container, svc) not in
+                ({original_common, common} if qualified and container != witness_name else {common})):
             raise RuntimeError("All three exact Common processes must be healthy before injecting a fault")
         verify_overlay(item["Image"], None if retired_input else container)
     replacement_image = old["Image"]
     if args.replacement_image:
         replacement_image = read("docker", "image", "inspect", "-f", "{{.Id}}", args.replacement_image)
         verify_overlay(replacement_image, permit_gateway_overlay=bool(args.resume))
+        if qualified:
+            path = f"/srv/dc/dc/{svc}/lib/com.app.common-mac-demo.jar"
+            actual = read("docker", "run", "--rm", "--network", "none", "--entrypoint", "sha256sum",
+                          replacement_image, path).split()[0]
+            if actual != common:
+                raise RuntimeError("Common upgrade replacement does not contain the exact qualified JAR")
     port = int(FRESH["env_pairs"](root / "demo.env")["ZOOKEEPER_PORT"])
     if not 1 <= port <= 65535:
         raise RuntimeError("Invalid active ZooKeeper port")
