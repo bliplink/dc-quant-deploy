@@ -10,11 +10,19 @@ ha_mode="${4:-}"
 [[ "$#" -eq 1 || ( "$#" -eq 4 && -n "$ha_evidence" && -f "$ha_evidence/evidence.json"
    && ( "$ha_mode" == funded || "$ha_mode" == order-only ) ) ]]
 [[ "$generation" =~ ^mac-demo-[0-9]{8}-[0-9]{6}$ && "$(docker context show)" == colima ]]
-sdk="${MAC_DEMO_SDK_ROOT:-$repo/.work/fresh-fullflow-20261021/sdk019/deployed-install}"
-if [[ -d "$sdk/opentradingcore" ]]; then
-  export PYTHONPATH="$sdk${PYTHONPATH:+:$PYTHONPATH}"
+sdk_path=".work/fresh-fullflow-20261021/sdk019/deployed-install"
+sdk_import='from opentradingcore import OpenTradingCoreClient as Client; assert all(callable(getattr(Client, m, None)) for m in ("wait_for_product", "set_leverage", "publish_price"))'
+for sdk in "${MAC_DEMO_SDK_ROOT:-}" "$repo/$sdk_path" "$HOME/dc-quant-deploy/$sdk_path"; do
+  if [[ -d "$sdk/opentradingcore" ]] && \
+     PYTHONPATH="$sdk${PYTHONPATH:+:$PYTHONPATH}" python3 -c "$sdk_import" 2>/dev/null; then
+    export PYTHONPATH="$sdk${PYTHONPATH:+:$PYTHONPATH}"
+    break
+  fi
+done
+if ! python3 -c "$sdk_import" 2>/dev/null; then
+  printf 'Set MAC_DEMO_SDK_ROOT to a Python SDK installation with signed trading and price methods.\n' >&2
+  exit 2
 fi
-python3 -c 'from opentradingcore import OpenTradingCoreClient'
 for service in gateway mysql; do
   [[ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "dc-saas-$service")" == "$generation" ]]
 done

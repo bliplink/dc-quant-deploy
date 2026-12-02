@@ -763,6 +763,20 @@ def main():
     for child in ("data/mysql", "data/clickhouse", "data/zookeeper", "log/clickhouse", "log/zookeeper"):
         (runtime / child).mkdir(parents=True)
     original_env = (args.template / "t549-services.env").read_text()
+    maker_setting = "PUBLIC_SIMULATION_FUNDED_MAKERS"
+    maker_modes = {
+        next((entry.split("=", 1)[1] for entry in old[f"dc-saas-{name}"]["Config"]["Env"]
+              if entry.startswith(maker_setting + "=")), "false")
+        for name in ("adminsvr", "robotsvr")
+    }
+    if len(maker_modes) != 1 or not maker_modes <= {"true", "false"}:
+        raise RuntimeError("Existing AdminSvr and RobotSvr disagree on funded simulation mode")
+    maker_budget_setting = "TRIAL_LIQUIDITY_MARGIN_BUDGET"
+    admin_environment = dict(entry.split("=", 1) for entry in old["dc-saas-adminsvr"]["Config"]["Env"])
+    maker_settings = {maker_setting: maker_modes.pop()}
+    if maker_budget_setting in admin_environment:
+        maker_settings[maker_budget_setting] = admin_environment[maker_budget_setting]
+    original_env = update_properties(original_env, maker_settings)
     # Carry forward the reviewed running quotas when replacing this Demo.
     # Keep credentials and namespace settings sourced from the template.
     for service, key in (("gateway", "GW_CPU_LIMIT"), ("mdsvr", "MDSVR_CPU_LIMIT"),
@@ -819,7 +833,7 @@ def main():
                     "automaticRecovery": "true", "witnessRoot": HA_WITNESS,
                     "signedSourceHmacDir": HA_SOURCE_AUTH, "peerDataRoot": HA_PEER,
                     "recoveryWatchMs": recovery_watch_ms,
-                    "snapshotSweepMs": "300000" if kind == "trade" else "60000",
+                    "snapshotSweepMs": "300000",
                     "originalHomeLedgerDir": f"{VOLUMES['born']}/{SERVICES[kind]}/original-home",
                 }.items()})
             target.write_text(content.replace(PREVIOUS, generation))

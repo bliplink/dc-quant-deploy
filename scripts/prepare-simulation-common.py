@@ -87,7 +87,7 @@ def prepare(out, zk_port, voter_service_ports=None):
                     properties.update({prefix + key: value for key, value in {
                         "automaticRecovery": "true", "witnessRoot": common.HA_WITNESS,
                         "signedSourceHmacDir": common.HA_SOURCE_AUTH, "peerDataRoot": common.HA_PEER,
-                        "recoveryWatchMs": "200", "snapshotSweepMs": "300000" if kind == "trade" else "60000",
+                        "recoveryWatchMs": "200", "snapshotSweepMs": "300000",
                         "originalHomeLedgerDir": f"{common.VOLUMES['born']}/{service}/original-home"
                     }.items()})
                     if kind == "order":

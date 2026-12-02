@@ -266,3 +266,13 @@ GitHub 运行 46830938425 已全部成功：Linux AMD64／ARM64 全新安装、�
 同一冻结 JAR 的四项在线 LOCAL 恢复、329 项安全回归、96 MiB 堆大历史读取、历史前缀，以及四项冷恢复（含 256 Home）均通过。新的串行真实进程故障门禁已开始，保持原始观察期限与验收条件；完整资格仍为 RUNNING，生产发布仍为 NO-GO。
 
 17:33–17:36 再次从公网逐个打开十租户交易页，分别核对租户身份、历史 K 线和对应实时主题，十个均通过且无页面脚本错误。[只读浏览器记录](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/public-chart-readonly-1733/result.json)
+
+### Trade 去重容量与发布源码复核
+
+17:46 原进程标量只读观察显示，Trade A 保留 727,401 条执行去重、362,835 条终态记录，Trade B 分别为 724,411 与 361,345；配置上限均为 1,000,000。两侧采样时刻和备节点重放进度不同，此观察不要求数量实时一致，也不替代签名状态核验。占用已约 73%，现有整节点淘汰顺序还需独立验证多租户恢复确定性；本次未删除记录或提高上限。[只读容量记录](/Users/kong/.opentradingcore/mac-demo-20261201-232636/trade-dedupe-capacity-i99v_vo9/observation.json)
+
+新增只读命令 `python3 scripts/inspect-mac-demo-trade-dedupe-capacity.py <原部署目录>` 只返回近似标量计数，不遍历全局队列、不导出交易负载，不修改去重状态；输出不是恢复或回收授权。
+
+Trade 大快照候选源码按现役不可变 classes／lib 独立编译，11 项测试通过，覆盖超过旧 64 MiB 上限的完整压缩镜像、原线格式兼容、错误解压长度拒绝及必要去重字段检查。源码提交 `18acf4919dab18add4b65e8cf37c45609313e738` 已推送；其余未完成的原生改单改动继续保留为未提交，不并入该修复。[选定源码验证](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/trade-snapshot-source-verification-1751/proof.json)
+
+18:00 只读复查仍为十 Robot／400 报价，最近两分钟 163 组财务成交、484 条手续费及盈亏过账，无配对差异，投影落后一秒。[业务观察](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/live-business-1800.json)
