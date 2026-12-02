@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Sent to the local Docker host, not to an application container. No credentials
 # are copied: the existing ZooKeeper CLI performs read-only readiness checks.
-HOST_INSTALL = r'''
+HOST_PREFLIGHT = r'''
 import json, os, pathlib, subprocess, sys, tempfile
 p = json.load(sys.stdin)
 volume = pathlib.Path(p['volumePath'])
@@ -24,6 +24,8 @@ subprocess.run(['systemctl', 'is-system-running'], stdout=subprocess.DEVNULL,
                stderr=subprocess.DEVNULL)  # degraded hosts can still run timers
 if not pathlib.Path('/run/systemd/system').is_dir():
     raise SystemExit('Snapshot archive needs the local systemd host')
+'''
+HOST_INSTALL = HOST_PREFLIGHT + r'''
 for name, content in p['files'].items():
     target = pathlib.Path(name)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -98,6 +100,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('generation')
     parser.add_argument('--zookeeper', required=True)
+    parser.add_argument('--check', action='store_true', help='Verify the local host and original volume without writes')
     args = parser.parse_args()
     def read(*cmd):
         return subprocess.check_output(cmd, text=True, stderr=subprocess.PIPE, timeout=30).strip()
@@ -110,7 +113,8 @@ def main():
     if len(rows) != 1 or rows[0]['Driver'] != 'local':
         raise ValueError('Snapshot archive requires the original local Common volume')
     request = payload(args.generation, args.zookeeper, rows[0]['Mountpoint'], host_endpoint)
-    subprocess.run([*prefix, 'python3', '-c', HOST_INSTALL], input=json.dumps(request),
+    command = HOST_PREFLIGHT + "\nprint('Snapshot archive host preflight passed')\n" if args.check else HOST_INSTALL
+    subprocess.run([*prefix, 'python3', '-c', command], input=json.dumps(request),
                    text=True, check=True, timeout=900)
 
 
