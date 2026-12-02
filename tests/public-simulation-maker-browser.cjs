@@ -86,6 +86,14 @@ async function pairProof(customer,clientOrderId,side,reduce) {
     if (!/^\d{1,32}$/.test(user) || user===maker) throw Error('Customer and maker identities must be independent');
     result.customer=user;
     for (const [side,reduce] of [['buy',false],['sell',true],['sell',false],['buy',true]]) {
+      // A resume/reload can select the tenant's first permitted product.
+      // Pin the instrument under test before looking for quotes or trading.
+      const picker=session.page.locator('.symbolDiv').first();
+      if (!(await picker.innerText()).includes('BTCUSDT')) {
+        await picker.click();
+        await session.page.locator('.drawDiv').filter({hasText:/BTCUSDT/}).first().click();
+      }
+      await picker.filter({hasText:/BTCUSDT/}).waitFor();
       const quote = side==='buy'?'.order-book-row--ask .ask-price':'.order-book-row--bid .bid-price';
       await session.page.locator(quote).first().waitFor({timeout:15000});
       const displayed=await session.page.locator(quote).allTextContents();
@@ -191,6 +199,13 @@ async function pairProof(customer,clientOrderId,side,reduce) {
   } catch(error) {
     result.error=error.message;
     if (session) {
+      result.bookAtFailure=await session.page.evaluate(()=>({
+        bids:document.querySelectorAll('.order-book-row--bid').length,
+        asks:document.querySelectorAll('.order-book-row--ask').length,
+        tabs:[...document.querySelectorAll('.orderBookTabs button')].map(node=>({text:node.innerText,selected:node.getAttribute('aria-selected')})),
+        views:[...document.querySelectorAll('.bookViewButtons button')].map(node=>({label:node.getAttribute('aria-label'),active:node.classList.contains('active')}))
+      }));
+      await session.page.screenshot({path:directory+'/failed-maker-state.png'}).catch(()=>{});
       result.openOrderView=await session.page.locator('.openOrderWrap:visible').allInnerTexts();
       result.cancelReplies=session.frames.filter(frame=>frame.method==='cancelOrder').slice(-4);
     }

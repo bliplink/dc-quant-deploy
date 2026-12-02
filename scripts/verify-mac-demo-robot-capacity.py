@@ -132,7 +132,7 @@ def enroll(target):
             "action": "SUBMIT", "cid": request_id, "request_id": request_id,
             "organization_name": "T554 Demo Capacity " + suffix,
             "contact_name": "Demo Capacity", "contact_email": f"capacity-{suffix}@acceptance.invalid",
-            "expected_users": 4, "admin_password": secrets.token_urlsafe(24),
+            "expected_users": 100, "admin_password": secrets.token_urlsafe(24),
         })
         previous = rows
         location = tenant.get("approved_location")
