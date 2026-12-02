@@ -653,7 +653,13 @@ def exercise(root, generation, kind, slot, args):
                 record["business_failure"] = business_problem
         if args.robot_traffic:
             try:
-                record["robot_during_takeover"] = ROBOT_TRAFFIC["rounds"](robot_location, fault_started, local_started)
+                baseline = record["robot_before_fault"]
+                record["robot_during_takeover"] = ROBOT_TRAFFIC["traffic_continuity"](
+                    [peer_name] if kind == "order" else order_nodes,
+                    [peer_name] if kind == "trade" else trade_nodes,
+                    robot_location, fault_started, local_started,
+                    previous_quotes=baseline['quote_requests'], previous_requests=baseline['tape_requests'],
+                    previous_executions=baseline['tape_execution_ids'])
                 record["robot_while_local"] = ROBOT_TRAFFIC["wait_traffic"](
                     [peer_name] if kind == "order" else order_nodes,
                     [peer_name] if kind == "trade" else trade_nodes,
@@ -672,6 +678,7 @@ def exercise(root, generation, kind, slot, args):
         else:
             if args.robot_traffic:
                 returning_started = utc_now()
+                record['robot_return_started_at'] = returning_started.isoformat()
             run("docker", "rename", old["Id"], retired, capture=True)
             renamed = True
             record["retained_restart_policy_before"] = old["HostConfig"]["RestartPolicy"]
@@ -705,6 +712,7 @@ def exercise(root, generation, kind, slot, args):
         record["status"] = "COMMON_PHYSICAL_PAIRS_PASS_BUSINESS_PROOF_PENDING"
         if args.robot_traffic:
             strict_started = utc_now()
+            record['robot_strict_started_at'] = strict_started.isoformat()
         if business is not None and business_problem is None:
             record["business_readback_manifest"] = wait_for_gateway_routes(
                 [name, peer_name], record["strict_home"])
@@ -734,8 +742,14 @@ def exercise(root, generation, kind, slot, args):
         if args.robot_traffic:
             if robot_problem:
                 raise RuntimeError("Robot traffic probe failed during LOCAL; physical recovery was verified")
-            record["robot_during_return"] = ROBOT_TRAFFIC["rounds"](robot_location, returning_started, strict_started)
             previous = record["robot_before_fault"]["quote_requests"] + record["robot_while_local"]["quote_requests"]
+            record["robot_during_return"] = ROBOT_TRAFFIC["traffic_continuity"](
+                order_nodes, trade_nodes, robot_location, returning_started, strict_started,
+                previous_quotes=previous,
+                previous_requests=record['robot_before_fault']['tape_requests']
+                    + record['robot_while_local']['tape_requests'],
+                previous_executions=record['robot_before_fault']['tape_execution_ids']
+                    + record['robot_while_local']['tape_execution_ids'])
             record["robot_after_return"] = ROBOT_TRAFFIC["wait_traffic"](
                 order_nodes, trade_nodes, strict_started, robot_location, previous_quotes=previous)
             if robot_identity() != record["robot_identity"]:

@@ -54,19 +54,73 @@ def snapshot(order, trade, since, until):
     return quotes, requests, local, fills
 
 
-def rounds(location, since, until):
-    pattern = re.compile(r"^(\S+) .*ROBOT_T420_PHASE phase=BEGIN location=" + re.escape(location) + r"(?:\s|$)")
-    ticks = set()
-    for line in logs(ROBOT, since, until):
-        match = pattern.search(line)
-        if match:
-            stamp = re.sub(r"(\.\d{6})\d*Z$", r"\1+00:00", match[1]).replace("Z", "+00:00")
-            ticks.add(datetime.fromisoformat(stamp))
-    points = [since, *sorted(ticks), until]
-    gap = max((b - a).total_seconds() for a, b in zip(points, points[1:]))
-    if len(ticks) < 2 or gap > 100:
-        raise RuntimeError(f"Robot {location} did not sustain its loop across the fault (rounds={len(ticks)}, max_gap={gap:.1f}s)")
-    return {"rounds": len(ticks), "max_gap_seconds": round(gap, 3)}
+def timestamp(line):
+    value = line.split(' ', 1)[0]
+    value = re.sub(r'(\.\d{6})\d*Z$', r'\1+00:00', value).replace('Z', '+00:00')
+    stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        raise ValueError('Docker business evidence needs an explicit timezone')
+    return stamp
+
+
+def traffic_continuity(order, trade, location, since, until, previous_quotes=(),
+                       previous_requests=(), previous_executions=()):
+    """Observe admitted requests and executions, not optional Robot debug logs.
+
+    These are workload observations, never authority to change a Common role.
+    Keep the existing 100-second gap ceiling independently for each stream.
+    Repeated reports/retries of the same ID cannot manufacture fresh activity.
+    """
+    if (not order or not trade or not SAFE.fullmatch(location) or since.tzinfo is None
+            or until.tzinfo is None or until <= since):
+        raise ValueError('Exact voters, tenant and bounded timezone-aware interval required')
+    quotes, requests, fills = {}, {}, {}
+    known_quotes = {request for side, request in previous_quotes}
+    known_requests, known_executions = set(previous_requests), set(previous_executions)
+
+    def remember(target, key, stamp):
+        if since <= stamp < until and (key not in target or stamp < target[key]):
+            target[key] = stamp
+
+    for node in trade:
+        for line in logs(node, since, until):
+            if ('"ExecType":"Newing"' not in line or 'INFO sid:' not in line
+                    or not TRADE_INGRESS_LOGGER.search(line)):
+                continue
+            try:
+                report, _ = DECODER.raw_decode(line[line.index('{', line.index('INFO sid:')):])
+            except ValueError:
+                continue
+            if not isinstance(report, dict):
+                continue
+            request = report.get('ClOrdID', '')
+            if report.get('Location') != location or not SAFE.fullmatch(request):
+                continue
+            if report.get('Terminal') == 'RobotSvr' and report.get('Side') in {'Buy', 'Sell'}:
+                if request not in known_quotes:
+                    remember(quotes, (report['Side'], request), timestamp(line))
+            elif report.get('Terminal') == 'RobotSvr-Tape' and report.get('TimeInForce') == 'IOC':
+                if request not in known_requests:
+                    remember(requests, request, timestamp(line))
+    for node in order:
+        for line in logs(node, since, until):
+            for tenant, execution in tape_fills([line]):
+                if tenant == location and execution not in known_executions:
+                    remember(fills, execution, timestamp(line))
+    result = dict(scope='REAL_BUSINESS_TRAFFIC_NOT_COMMON_AUTHORITY', location=location,
+                  since=since.isoformat(), until=until.isoformat(), streams={})
+    for name, events in [('quotes', quotes), ('ioc_requests', requests), ('filled_executions', fills)]:
+        ticks = sorted(events.values())
+        points = [since, *ticks, until]
+        gap = max((b - a).total_seconds() for a, b in zip(points, points[1:]))
+        if len(events) < 2 or gap > 100:
+            raise RuntimeError(f'Robot {location} lost real {name} continuity '
+                               f'(unique={len(events)}, max_gap={gap:.1f}s)')
+        result['streams'][name] = dict(unique=len(events), max_gap_seconds=round(gap, 3))
+    if {side for side, request in quotes} != {'Buy', 'Sell'}:
+        raise RuntimeError('Robot continuity requires actual new quotes on both sides')
+    result['tape_execution_ids'] = sorted(fills)
+    return result
 
 
 def running_robot_locations():
@@ -161,4 +215,4 @@ def require_posting_pairs(traffic):
         if commits <= coordinates and sorted(execution_ids) == sorted(ids):
             return sorted(events)
         time.sleep(3)
-    raise RuntimeError("Robot executions did not converge to two postings at their original Trade coordinates")
+    raise RuntimeError("Robot executions did not converge to complete postings at their original Trade coordinates")
