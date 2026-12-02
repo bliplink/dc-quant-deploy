@@ -322,3 +322,9 @@ Trade A 返回后最新两分钟，十个 Robot 都有实际成交，171 组财�
 冻结的调度候选 `f2b0725`／JAR `525deba3002c82a152fb78dbfa92fd0b5af5b73e69dc62826e984def390f913c` 只让独立见证收到清单变更时，在原冷线程合并排队重试；每次仍走原物理、RSA、WAL、隔离核验，保留 250 毫秒轮询作为证据文件尚未发布或订阅不可用的后备。没有增设业务恢复协议、签名判据、控制开关或 ACK 例外。6 项单测通过，新增纳入完整安全门禁；完整 P0 正在独立串行复验，**尚未证明现场接管耗时改善，未部署**。[候选资格进度](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/witness-wakeup-candidate/qualification/state.json)
 
 现役 Common 配置仍是受控混合状态：Order A 新版／轮转零，Order B 新版／256 MiB，Trade A 新版／轮转零，Trade B 原版；两位见证为已合格新版。`common-release.env` 和原启动清单暂保留升级前基准，不能将其当作当前全量版本盘点。只有所有业务节点集成和回收验收完成后，才更新整套发布清单。
+
+## 发布门禁补充：空机安装不覆盖 Trade 业务隔离
+
+GitHub 运行 `46866985873`（根仓 `aa2cd85`、Common `a3975e5`）已经全部成功，包含双架构镜像、AMD64／ARM64 空机安装、十个有资金租户的浏览器交易及加密安装器打包。该运行尚未包含下述离线业务隔离门禁；它的成功不解除已复现的长时运行 NO-GO，也不构成对外整体发布批准。
+
+后续 `build-public-simulation-core.sh` 在 Trade 编译完成、镜像导出之前，对将要打包的真实 classes／依赖调用 `check_trade_dedupe_isolation.py`。失败时保存最小的合成测试计数／证明并进入原加密诊断流程，停止候选镜像及安装器产出。检查新增显式 `--java-home`，允许 Linux CI 使用同一构建 JDK；原 Mac 默认 JDK 8 行为保持。用现役不可变类和显式 JDK 的复验仍正确返回非零与 `NO_GO`，不是修复通过。[可重复复验](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/trade-dedupe-explicit-ci-jdk-2102/proof.json)

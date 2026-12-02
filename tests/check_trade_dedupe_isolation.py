@@ -19,6 +19,8 @@ def main():
     parser.add_argument('--classes', required=True, type=Path)
     parser.add_argument('--lib', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--java-home', type=Path,
+                        help='Explicit JDK for Linux CI; defaults to the original Mac JDK 8')
     args = parser.parse_args()
     classes, libraries = args.classes.resolve(strict=True), args.lib.resolve(strict=True)
     dedupe = classes / 'com/app/dc/service/order/ExecutionDeduplicator.class'
@@ -26,7 +28,11 @@ def main():
         parser.error('Expected exported Trade classes and dependency directory')
     if not args.output.is_absolute() or args.output.exists():
         parser.error('Preserve earlier evidence; choose a new absolute output directory')
-    java = Path(subprocess.check_output(['/usr/libexec/java_home', '-v', '1.8'], text=True).strip())
+    java = (args.java_home.resolve(strict=True) if args.java_home else
+            Path(subprocess.check_output(['/usr/libexec/java_home', '-v', '1.8'], text=True).strip()))
+    if not all((java / 'bin' / name).is_file() and os.access(java / 'bin' / name, os.X_OK)
+               for name in ('java', 'javac')):
+        parser.error('The selected JDK must provide executable java and javac')
     source = Path(__file__).resolve().parent / 'fixtures/async-rpo/T554TradeDedupeIsolation.java'
     os.umask(0o077)
     args.output.mkdir()

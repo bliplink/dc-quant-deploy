@@ -83,6 +83,26 @@ for module in order trade market-data gateway; do
       "$root/scripts/java/T554ProtectedNamespaceInstaller.java" \
       "$root/scripts/java/T530OriginalE1DualPhysicalGenesisSeal.java"
   fi
+  if [[ "$module" == trade ]]; then
+    # A successful empty installation cannot qualify nondeterministic business
+    # replay. Check the exact classes that will be packaged, before image export.
+    if ! python3 "$root/tests/check_trade_dedupe_isolation.py" \
+        --classes "$src/target/classes" --lib "$src/target/dependency" \
+        --java-home "${JAVA_HOME:?Trade isolation qualification requires the build JDK}" \
+        --output "$work/trade-dedupe-isolation"; then
+      if [[ -n "${RUNNER_TEMP:-}" && -d "$work/trade-dedupe-isolation" ]]; then
+        mkdir -p "$RUNNER_TEMP/common-diagnostics"
+        for diagnostic in proof.json result.log compile.log; do
+          if [[ -f "$work/trade-dedupe-isolation/$diagnostic" ]]; then
+            cp "$work/trade-dedupe-isolation/$diagnostic" \
+              "$RUNNER_TEMP/common-diagnostics/trade-dedupe-isolation-$diagnostic"
+          fi
+        done
+      fi
+      echo 'Trade tenant replay isolation failed; candidate images and accepted installer are blocked' >&2
+      exit 1
+    fi
+  fi
   # The stable connector is the runtime ABI. Carry the qualified notify method
   # from the pinned connector source, just as in the accepted Mac images.
   python3 - "$root" "$work" "$module" <<'PYBUILD'
