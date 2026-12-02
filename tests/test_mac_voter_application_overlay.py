@@ -19,7 +19,7 @@ class WalRotationCompatibilityTest(unittest.TestCase):
         exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])),
                      'actual-rotation-guard', 'exec'), context)
         self.configure = context['with_wal_rotation']
-        self.proof = {'common_sha256': 'f' * 64}
+        self.proof = {'common_sha256': 'f' * 64, 'automatic_wal_rotation_and_raw_reclaim': True}
         self.flags = ['--name', 'original', '-e', 'JAVA_OPTS=-Xmx2048m',
                       '-e', 'JAVA_TOOL_OPTIONS=-Dcommon.certified.clientAckPolicy=STRICT_QUORUM',
                       '-v', '/original/data:/srv/dc/data']
@@ -33,6 +33,10 @@ class WalRotationCompatibilityTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'physical peer'):
             self.configure(self.flags, 256 * 1024 ** 2, self.proof, 'old', self.budget)
         self.assertEqual(original, self.flags)
+
+    def test_rotation_requires_specific_reclaim_proof_even_when_peer_is_upgraded(self):
+        with self.assertRaisesRegex(RuntimeError, 'physical proof'):
+            self.configure(self.flags, 256 * 1024 ** 2, {'common_sha256': 'f' * 64}, 'f' * 64, self.budget)
 
     def test_upgraded_peer_allows_one_property_without_changing_other_options(self):
         result = self.configure(self.flags, 256 * 1024 ** 2, self.proof, 'f' * 64, self.budget)

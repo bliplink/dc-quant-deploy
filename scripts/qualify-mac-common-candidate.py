@@ -78,6 +78,13 @@ def require_complete_qualification(candidate, results):
             or sha(results / 'common.jar') != digest
             or state.get('physical_seal_sha256') != sha(results / 'verification.seal.json')):
         raise ValueError('Complete exact-JAR Common qualification is required before business build')
+    sealed = json.loads((results / 'verification.seal.json').read_text())
+    rotation_proven = isinstance(sealed.get('automatic_wal_rotation_and_raw_reclaim'), dict)
+    if ('automatic_wal_rotation_and_raw_reclaim' in state
+            and state['automatic_wal_rotation_and_raw_reclaim'] != rotation_proven):
+        raise ValueError('Automatic WAL reclaim capability differs from its physical proof')
+    if rotation_proven:
+        state['automatic_wal_rotation_and_raw_reclaim'] = True
     required = {'compile-fixtures', 'compile-runner', 'safety', 'large-genesis-96m', 'historical-prefix'}
     required.update(name for name, _ in COLD + LIVE_LOCAL)
     required.update(name for name, _, _ in PARTITION_ISOLATION)
@@ -320,7 +327,9 @@ def main():
                 or not seal['normal_dual_async_current_local_history'] or not seal['interrupted_local_rearm']):
             raise ValueError('Exact full physical verification did not finish all mandatory gates')
         state.update(status='PASS_COMMON_QUALIFICATION_BUSINESS_AND_PERFORMANCE_STILL_REQUIRED',
-                     physical_seal_sha256=sha(results / 'verification.seal.json'))
+                     physical_seal_sha256=sha(results / 'verification.seal.json'),
+                     automatic_wal_rotation_and_raw_reclaim=isinstance(
+                         seal.get('automatic_wal_rotation_and_raw_reclaim'), dict))
     except BaseException as error:
         state.update(status='NO_GO', failure=type(error).__name__ + ': ' + str(error))
         raise

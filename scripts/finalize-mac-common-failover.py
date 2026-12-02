@@ -2,6 +2,7 @@
 """Seal a completed, successful Common drill against its original candidate."""
 import argparse
 import hashlib
+import gzip
 import json
 import os
 from pathlib import Path
@@ -356,6 +357,45 @@ def verify_async_pipeline_primary_prefixes(directory):
             raise ValueError('Full queue recovery frontier differs from its original persisted head')
 
 
+def declared_junit_tests(source):
+    return len(re.findall(r"^\s*@Test(?=\s|\(|$)", source, re.M))
+
+
+def verify_automatic_wal_reclaim(directory):
+    """Audit physical compressed originals and post-cold-restart commits.
+    Java's independent RSA/fencing drill remains the authority; this file
+    consistency check alone cannot produce a P0 success or grant."""
+    copies = []
+    for side, node in (("a", "DemoSvrA"), ("b", "DemoSvrB")):
+        root = directory / ("data-" + side) / "DemoSvr" / node / "P000"
+        old, current = root / "epoch-2", root / "epoch-4"
+        if (old / "business.wal").exists() or (old / "business.wal").is_symlink():
+            raise ValueError("Automatic WAL reclaim did not remove the retired raw copy")
+        archives = list((old / "sealed-wal-history").glob("*.wal.gz"))
+        if len(archives) != 1 or archives[0].is_symlink():
+            raise ValueError("Automatic WAL reclaim lacks one original compressed copy")
+        with gzip.open(archives[0], "rb") as source:
+            raw = source.read(1024 * 1024 + 1)
+        if not 0 < len(raw) <= 1024 * 1024:
+            raise ValueError("Unexpected automatic reclaim fixture WAL size")
+        prefix = hashlib.sha256(raw).hexdigest()
+        if archives[0].name != "P000-epoch2-seq1-" + prefix + ".wal.gz":
+            raise ValueError("Compressed original lost its certified coordinates")
+        live = (current / "business.wal").read_bytes()
+        for epoch, data, expected_head in ((old, raw, 1), (current, live, 2)):
+            coordinate = 2 if epoch == old else 4
+            records = cumulative_record_metadata((epoch / "commit-index/commits.wal").read_bytes(),
+                                                coordinate, "P000", {"DemoSvrA", "DemoSvrB"})
+            if not records or records[-1] != (expected_head, hashlib.sha256(data).hexdigest()):
+                raise ValueError("Reclaimed history or cold restart WAL differs from the committed frontier")
+        copies.append((raw, live))
+    if copies[0] != copies[1]:
+        raise ValueError("Automatic WAL reclaim physical voters disagree")
+    return {"original_epoch": 2, "original_head": 1, "cold_restart_epoch": 4,
+            "cold_restart_committed_head": 2, "original_wal_sha256": hashlib.sha256(copies[0][0]).hexdigest(),
+            "post_restart_wal_sha256": hashlib.sha256(copies[0][1]).hexdigest()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path)
@@ -389,9 +429,10 @@ def main():
         raise ValueError("Common physical test is incomplete or unsuccessful")
     poison_source = result / "source/src/test/java/com/app/common/replication/CommonCertifiedLivePoisonRecoveryTest.java"
     poison_evidence = {}
+    wal_reclaim = None
     if poison_source.is_file():
         mixed_strict_tail = "a-async-strict-tail-home-proof" in poison_source.read_text()
-        poison_tests = len(re.findall(r"^\s*@Test\s*$", poison_source.read_text(), re.M))
+        poison_tests = declared_junit_tests(poison_source.read_text())
         poison_success = f"OK ({poison_tests} tests)"
         if poison_tests < 5 or lines.count(poison_success) != 1 or log.find(poison_success) >= both[0].start():
             raise ValueError("Common live poison and interrupted physical voter recovery tests are incomplete")
@@ -463,6 +504,14 @@ def main():
             required_proof = NORMAL_ASYNC_MIXED_STRICT_TAIL if mixed_strict_tail else NORMAL_ASYNC_BACKUP_EXPIRY
             if len(required_proof.findall(log)) != 1:
                 raise ValueError("Common normal async surviving owner did not retain its local committed suffix")
+        if "busyStrictWalRotatesAndReturnsHomeWithoutAStoppedVoter" in poison_source.read_text():
+            scenarios.append("planned-wal-rotation")
+            for marker in ("T554_AUTOMATIC_STRICT_RAW_RECLAIM_BOTH_AUTHENTICATED_HISTORIES_PRESERVED_PASS",
+                           "T554_COMPACTED_HISTORY_BOTH_PHYSICAL_VOTERS_RESTART_REPLAY_AND_NEW_QUORUM_ACK_PASS",
+                           "T554_AUTOMATIC_STRICT_WAL_ROTATION_WITH_LIVE_VOTERS_PASS"):
+                if len(re.findall(r"^[.]*" + marker + "$", log, re.M)) != 1:
+                    raise ValueError("Automatic WAL rotation/reclaim lacks its genuine physical restart proof")
+            wal_reclaim = verify_automatic_wal_reclaim(evidence_root / "planned-wal-rotation")
         for scenario in scenarios:
             directory = evidence_root / scenario
             for required in ("DemoSvrA.log", "DemoSvrB.log", "final-manifest.txt"):
@@ -582,6 +631,7 @@ def main():
             "normal_dual_async_current_local_history": bool(poison_evidence)
                 and '"a-local-history-read-before-peer"' in poison_source.read_text(),
             "normal_dual_async_recovery_head": "backup_certified_committed",
+            "automatic_wal_rotation_and_raw_reclaim": wal_reclaim,
             "live_poison_recovery_evidence": poison_evidence,
             "full_recovery_physical_evidence": recovery_evidence,
             "read_only_rejoin_physical_evidence": overlap_evidence,

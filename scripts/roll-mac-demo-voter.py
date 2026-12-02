@@ -36,6 +36,8 @@ def with_wal_rotation(flags, rotation_bytes, qualified, peer_common, recovery_bu
             or rotation_bytes != 0 and not 64 * 1024 ** 2 <= rotation_bytes <= 1024 ** 3
             or not 0 <= rotation_bytes < recovery_budget):
         raise RuntimeError("WAL rotation requires a qualified Common and a bounded recovery budget")
+    if rotation_bytes and qualified.get("automatic_wal_rotation_and_raw_reclaim") is not True:
+        raise RuntimeError("Common automatic WAL rotation and reclaim have no exact physical proof")
     if rotation_bytes and peer_common != qualified["common_sha256"]:
         raise RuntimeError("Upgrade the physical peer before enabling Common WAL rotation")
     key = "JAVA_TOOL_OPTIONS="

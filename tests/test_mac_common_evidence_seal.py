@@ -11,6 +11,49 @@ SEAL = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/finaliz
 
 
 class PhysicalEvidenceSealTest(unittest.TestCase):
+    def test_native_test_count_includes_inline_and_parameterized_annotations(self):
+        source = "@Test\npublic void first() {}\n    @Test public void second() {}\n@Test(timeout=1) public void third() {}\n// @Test ignored comment\n"
+        self.assertEqual(3, SEAL['declared_junit_tests'](source))
+
+    def test_automatic_reclaim_keeps_both_certified_histories_and_new_commit_after_restart(self):
+        # Format audit only: dummy signatures cannot qualify real P0.
+        import gzip
+        def utf(value):
+            raw=value.encode('ascii');return struct.pack('>H',len(raw))+raw
+        def wal(epoch,count):
+            return b''.join(struct.pack('>IqqII',0x43425731,epoch,seq,3,
+                zlib.crc32(struct.pack('>qq',epoch,seq)+b'abc'))+b'abc' for seq in range(1,count+1))
+        def index(epoch,count,raw):
+            prefix=hashlib.sha256(raw).hexdigest();votes=[]
+            for node in ('DemoSvrA','DemoSvrB'):
+                votes.append(struct.pack('>I',2)+utf(node)+utf('P000')+struct.pack('>qq',epoch,count)
+                    +utf(prefix)+utf('a'*64)+struct.pack('>I',256)+bytes(256))
+            body=(struct.pack('>II',0x4f544357,2)+utf('a'*64)+struct.pack('>qqq',epoch,count,0)
+                +utf(prefix)+utf('GENESIS')+struct.pack('>I',2)
+                +b''.join(struct.pack('>I',len(v))+v for v in votes))
+            return struct.pack('>II',0x4f544353,2)+struct.pack('>II',len(body),zlib.crc32(body))+body
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);original=wal(2,1);current=wal(4,2);sides=[]
+            for side,node in [('a','DemoSvrA'),('b','DemoSvrB')]:
+                base=root/('data-'+side)/'DemoSvr'/node/'P000';sides.append(base)
+                for epoch,raw,count in [(2,original,1),(4,current,2)]:
+                    directory=base/('epoch-'+str(epoch));(directory/'commit-index').mkdir(parents=True)
+                    (directory/'commit-index/commits.wal').write_bytes(index(epoch,count,raw))
+                    if epoch==4:(directory/'business.wal').write_bytes(raw)
+                archive=base/'epoch-2/sealed-wal-history';archive.mkdir()
+                name='P000-epoch2-seq1-'+hashlib.sha256(original).hexdigest()+'.wal.gz'
+                (archive/name).write_bytes(gzip.compress(original))
+            self.assertEqual(2,SEAL['verify_automatic_wal_reclaim'](root)['cold_restart_committed_head'])
+            (sides[1]/'epoch-2/business.wal').write_bytes(original)
+            with self.assertRaises(ValueError):SEAL['verify_automatic_wal_reclaim'](root)
+            (sides[1]/'epoch-2/business.wal').unlink()
+            (sides[1]/'epoch-4/business.wal').write_bytes(current[:-1])
+            with self.assertRaises(ValueError):SEAL['verify_automatic_wal_reclaim'](root)
+            (sides[1]/'epoch-4/business.wal').write_bytes(current)
+            target=next((sides[1]/'epoch-2/sealed-wal-history').glob('*.gz'))
+            target.write_bytes(gzip.compress(original+b'corrupt'))
+            with self.assertRaises(ValueError):SEAL['verify_automatic_wal_reclaim'](root)
+
     def test_async_pipeline_checks_original_65_frames_and_both_cumulative_copies(self):
         # Synthetic format audit only. Dummy signatures do not authorize any
         # commit, customer ACK or real P0 result.
