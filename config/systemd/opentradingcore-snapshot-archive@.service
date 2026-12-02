@@ -1,0 +1,15 @@
+[Unit]
+Description=Archive superseded Common snapshots in volume %i
+After=docker.service
+ConditionPathIsDirectory=/var/lib/docker/volumes/%i/_data
+
+[Service]
+Type=oneshot
+Nice=10
+CPUQuota=35%
+IOWeight=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+TimeoutStartSec=infinity
+EnvironmentFile=-/etc/opentradingcore/snapshot-archive/%i.conf
+ExecStart=/usr/bin/python3 /usr/local/libexec/opentradingcore/archive-common-snapshots.py /var/lib/docker/volumes/%i/_data --apply --max-source-bytes 4294967296 --retention-hours 48

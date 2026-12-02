@@ -1,0 +1,9 @@
+[Unit]
+Description=Periodically archive superseded Common snapshots in volume %i
+
+[Timer]
+OnCalendar=*-*-* *:00/10:00
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
