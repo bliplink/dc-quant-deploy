@@ -111,7 +111,7 @@ def main():
         raise ValueError('Snapshot archive requires the original local Common volume')
     request = payload(args.generation, args.zookeeper, rows[0]['Mountpoint'], host_endpoint)
     subprocess.run([*prefix, 'python3', '-c', HOST_INSTALL], input=json.dumps(request),
-                   text=True, check=True, timeout=300)
+                   text=True, check=True, timeout=900)
 
 
 if __name__ == '__main__':
