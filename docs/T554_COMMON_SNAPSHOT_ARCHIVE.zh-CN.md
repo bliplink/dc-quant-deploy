@@ -1,18 +1,18 @@
 # Common 主快照自动归档
 
-## 当前运行与发布状态（2026-12-03 00:48）
+## 当前运行与发布状态（2026-12-03 01:14）
 
 | 项目 | 已核实状态 |
 | --- | --- |
 | 原 Mac 十租户 | 经用户明确授权，22:08:51 正常暂停 RobotSvr，退出 143、非 OOM，账户与 Order／Trade 原卷保留。23:26 十租户 Robot 元数据均 STOPPED、报告挂单数零；元数据不替代 Order 挂单及资金冻结核账。修复验收前不恢复自动报价 |
 | 四个 Order／Trade 投票者 | Order A／B 和 Trade A 使用此前已验证的 Common `bfe6982…`；Trade B 仍为 `cd85cd9…`。最后检查两服务均 256 严格 Home。新 Common 和 Trade 去重修复尚未部署 |
 | 公网交互 | 此前 0.01 双向开平、手续费／盈亏／提现幂等、撤单及十租户 PC／手机 K 线通过；不代表暂停 Robot 后仍有自动做市流动性 |
-| 自动主快照归档 | 已启用；21:21 批次成功。21 点 Colima 92 GiB 可用，22:45 Mac 64 GiB 可用；这些为对应时间采样 |
+| 自动主快照归档 | 已启用；00:50 批次成功，释放 9,654,272 字节，Trade 256 分区均可处理。00:50 后 Colima 约 91 GiB 可用，Mac 最近采样约 62 GiB |
 | 自动 WAL 轮转与冗余原件回收 | 新候选 23:09 完整 P0 通过；原 Order B 开启 256 MiB 参数，截至 22 点观察未记录原件回收事件。Trade 集成及现场回收验收未完成 |
 | 全部历史 WAL 容量上限 | 尚未完成；压缩原始副本不代表全部 gzip 历史与累计提交索引均可到期删除 |
 | Trade 业务去重隔离 | 暂停后 A／B 约 971,938／972,198 条。完整认证历史重放证明，当前内存差异可由备用侧尚未 apply 的尾段解释，不能直接判为丢失。全量恢复需 1,020,844 条回执，旧节点接管会触及 100 万 FIFO 上限。修复已提交，尚未部署 |
 | 性能目标 | 持续 1,000 笔／秒、端到端 P99≤20 ms 尚未通过。此前原卷 Trade 滚动点价／成交最大间隔约 117 秒，超过 100 秒门槛，仍为 NO-GO |
-| GitHub 新候选 | 根提交 `4fe64ac` 的运行 46887773462 失败于 Common `expiredWholeNodeExitsAndTheProcessSupervisorRejoinsCertifiedState`，尚未执行到新增 Trade 隔离门禁；详细失败日志为加密产物，不能推定根因。旧批全绿不能覆盖本批失败 |
+| GitHub 新候选 | 新根提交 `b6702a7` 的运行 46929263161 正在检查交易核心，其他构建及双架构基础设施隔离已通过。旧根 `4fe64ac` 的运行 46887773462 在 Common 21 项物理用例中有 1 项失败：整节点退出后，存活侧未在测试固定的 45 秒内继续写入；未执行到 Trade 隔离门禁。原子进程现场未随旧产物收集，深层原因仍未确认，不能将旧批全绿或本机通过替代本批结果 |
 
 新 Common 提交 `920d4607063cca6344041aa5972966e2ae54a617`（生产改动 `f2b0725`，后两提交修正物理回收测试的观测时序），精确 JAR 为 `525deba3002c82a152fb78dbfa92fd0b5af5b73e69dc62826e984def390f913c`。新候选在 23:09 完成完整资格检查：338 项发现、335 项执行、3 项可选历史外部用例跳过、零失败；21 项独立物理进程门禁、双向 256 分区崩溃接管、自动回主、第三次崩溃、只读加入被二次中断、两侧 WAL／镜像一致、原件压缩回收后的冷重放全部通过。资格封印重新核验通过，`production_go=false` 保留业务与性能门槛。[精确资格状态](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/witness-wakeup-fixture-v3-candidate/qualification/state.json)
 
@@ -27,6 +27,10 @@ Trade 修复提交 `fc14867a5386242675ce1d079b3608d2a8328b0c`，取消节点总�
 十租户原镜像和认证尾段还共同恢复到同一个新去重实例，正序与逆序恢复各一次；每户均与独立完整历史的回执／结果／指纹／终态哈希相同，全部 1,020,844 条回执和 509,613 条终态记录保留。现有原认证数据可按原镜像与 WAL 重建，无须合并两侧内存或新增恢复证明。[十租户独立比对](/Users/kong/.opentradingcore/mac-demo-20261201-232636/certified-history-nine-dmivy6gh/ten-tenant-offline-summary.json) · [共同恢复与逆序验证](/Users/kong/.opentradingcore/mac-demo-20261201-232636/certified-history-nine-dmivy6gh/shared-index-fc14867/proof.json)
 
 候选现场镜像 `sha256:93240a6fe863fd2b39fdd485fd1fa3ed3d7863611f8109b050a12512a6792384` 保留原 Trade A 镜像的启动环境、共享库及其他业务字节，仅替换 7 个去重实现 class 和精确 Common JAR `525deba…`。逐文件核对通过；原 RocksDB JNI 9.1.1 与冻结测试依赖相同。在原 Mac ARM64 容器内使用此镜像再验 105 万条回执及 105 万条终态记录、96 MiB 堆上限，通过；这不是交易性能或现场 HA 验收。[镜像字节清单](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/trade-receipt-index-image-fc14867-common525/image.json)
+
+同一 ARM64 镜像还在 512 MiB Java 堆内完成十租户原数据共用实例的正序、逆序恢复，所有 1,020,844 条回执及 509,613 条终态记录与原认证历史相同。维护输入共 66 份文件已绑定 SHA-256，包括原镜像、认证导出、逐户比对、共同恢复与实际镜像检查；只读执行前检查通过，未停 Trade 或见证。[镜像内原数据验证](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/trade-receipt-index-image-fc14867-common525/native-ten-tenant.json) · [冻结验证输入](/Users/kong/.opentradingcore/mac-demo-20261201-232636/trade-receipt-maintenance-plan-20261203/validation-bundle.json)
+
+CI 诊断补充仅收集既有独立故障测试的子进程日志、最终清单及进程事件，不导出 WAL、镜像或身份文件；最多 64 MiB，经原加密上传流程交付。已用完整 P0 现场验证收集 117 份诊断日志，约 10.8 MB。此改动不延长 45 秒测试时限或 15 秒生产租约，也不改变恢复判据。新增容量检查失败时同样保存编译与运行日志。
 
 不能直接用旧版逐台接管部署：完整接管所需记录已超过旧节点 FIFO 上限。已准备原 Trade A／B 与见证的受控短停更新方案，原卷、RSA、配置和 15 秒租约保留，不写手工 READY 或修复证明。因为超出此前“首台追平后才更换第二台”的限定，已另行请求用户确认，尚未执行。确认前保持 Robot 正常停止。[具体维护方案](/Users/kong/.opentradingcore/mac-demo-20261201-232636/trade-receipt-maintenance-plan-20261203/plan.json)
 

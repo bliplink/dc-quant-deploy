@@ -40,6 +40,8 @@ if ! MAC_DEMO_COMMON_SOURCE="$root/sources/common" MAC_DEMO_MAVEN="$(command -v 
     for log in fixture-build.log failover.log native-faults.log home-faults.log; do
       if [[ -f "$work/fault-results/$log" ]]; then tail -c 2097152 "$work/fault-results/$log" > "$RUNNER_TEMP/common-diagnostics/$log"; fi
     done
+    python3 "$root/scripts/collect-common-fault-diagnostics.py" "$work/fault-results" \
+      "$RUNNER_TEMP/common-diagnostics/processes"
   fi
   echo "Common physical crash qualification failed for $common_sha" >&2
   grep -E 'PHYSICAL_P0_CASE_FAILED|^FAIL |^ValueError:|^Common fixture build failed' "$work/fault-gate.log" | tail -8 >&2 || true
@@ -92,7 +94,7 @@ for module in order trade market-data gateway; do
         --output "$work/trade-dedupe-isolation"; then
       if [[ -n "${RUNNER_TEMP:-}" && -d "$work/trade-dedupe-isolation" ]]; then
         mkdir -p "$RUNNER_TEMP/common-diagnostics"
-        for diagnostic in proof.json result.log compile.log; do
+        for diagnostic in proof.json result.log compile.log capacity-compile.log capacity-result.log; do
           if [[ -f "$work/trade-dedupe-isolation/$diagnostic" ]]; then
             cp "$work/trade-dedupe-isolation/$diagnostic" \
               "$RUNNER_TEMP/common-diagnostics/trade-dedupe-isolation-$diagnostic"
