@@ -65,6 +65,8 @@
     "order.cluster.state.replication.required": "true",
     "order.cluster.state.required": "true",
     "order.cluster.idempotency.publishExpiry": "true",
+    "order.cluster.idempotency.maxTerminalEntries": "600000",
+    "order.cluster.idempotency.terminalRetentionMillis": "86400000",
     "order.common.certifiedCancel.enabled": "true",
     "order.common.cluster.required": "true",
     "order.common.control.enabled": "true",
