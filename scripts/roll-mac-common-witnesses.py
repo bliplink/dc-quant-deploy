@@ -2,6 +2,7 @@
 """Replace the two original read-only witnesses before a qualified Common voter rollout."""
 import argparse
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 import os
@@ -82,6 +83,8 @@ def main():
             or not re.fullmatch(r'mac-demo-\d{8}-\d{6}', root.name)
             or read('uname', '-s') != 'Darwin' or read('docker', 'context', 'show') != 'colima'):
         raise ValueError('Expected the original active Mac Colima generation')
+    lease = (root.parent / '.mac-demo-fresh.lock').open('a')
+    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
     fresh = runpy.run_path(str(HERE / 'mac-demo-fresh.py'))
     release = fresh['env_pairs'](root / 'common-release.env')
     images = json.loads(args.images.read_text())

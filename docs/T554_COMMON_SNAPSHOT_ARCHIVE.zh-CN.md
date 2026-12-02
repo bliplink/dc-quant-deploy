@@ -156,3 +156,9 @@ Order B 原 30 分钟观察窗口超时，保留原证据；核对同一进程�
 14:54，公网浏览器按 0.01 开多、平多、开空、平空全部通过；四笔交易的成交历史和持仓均自动更新，成交对手为独立已注资做市账户。客户余额按真实手续费及盈亏核对，持仓和冻结归零。出金 1 后重发原请求，余额只扣一次。单撤、两笔全撤、8 类条件／跟踪委托撤单也通过。[公网验收](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/public-001-after-capacity-1454/funded-maker-acceptance.json)
 
 准备见证维护工具 `scripts/roll-mac-common-witnesses.py`：完整候选资格、镜像及原双副本运行状态必须先通过，才依次更换两个见证；保留原命令、环境、身份挂载、只读投票者子目录及原收据卷，保留已停止旧容器。异常时保留现场，不自动启动第二个签名进程。该工具尚未用于现役；未完成资格时同样在 Docker 操作前拒绝。对实际两侧见证的只读启动参数核验通过，变为可写的投票者卷会被拒绝。
+
+14:58，十租户匿名公网交易页逐一验证历史 K 线和实时更新，历史均有 172–177 根，页面脚本错误为零。手机 390×844 视口另行等待历史加载及两次实时更新后再截图，避免把切换布局时的初始化画面当作最终状态。[十租户行情凭据](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/public-chart-readonly-1458/result.json)；[手机行情凭据](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/public-chart-readonly-1458/mobile-result.json)
+
+14:51–14:56 的实际 Robot 日志窗口包含十租户、738 次成交执行，配对延迟样本 737 个，Trade 入口到 Order 成交发布 P50 31.42 ms、P95 66.734 ms、P99 148.5 ms。该窗口有后台 Common 资格验证，不能当作独占机器的容量测试，更不能视为持续 1,000 笔／秒、端到端 P99 ≤20 ms 验收通过。[原始统计](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/robot-observation-after-capacity-1456.json)
+
+随后保持原 Robot 流量，对未改变身份的四个投票者采集限时 JFR，明确排除性能验收口径，无事件丢失。Trade A 观察到业务分区锁等待，最长约 1.44 秒；源码显示 `TradeBusinessSnapshotCapture.sealCommonCertifiedOpaqueSnapshot` 的外层业务锁覆盖 Common 快照的最终文件封存阶段。该阻塞可与热路径竞争，后续应核验将已捕获的不可变镜像封存移出业务锁的方案，同时保持捕获时业务锁与 Common 提交锁的现有顺序和原始提交证明。当前没有将这项性能改动混入冻结的 WAL 候选。[JFR 诊断摘要](/Users/kong/.opentradingcore/t554-wal-reclaim-20261202/steady-diagnostic-jfr-summary-1503.json)
