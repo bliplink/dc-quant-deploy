@@ -361,14 +361,15 @@ def declared_junit_tests(source):
     return len(re.findall(r"^\s*@Test(?=\s|\(|$)", source, re.M))
 
 
-def verify_automatic_wal_reclaim(directory, require_concurrent_read=False):
+def verify_automatic_wal_reclaim(directory, require_concurrent_read=False,
+                                 original_epoch=2, restart_epoch=4, restart_head=2):
     """Audit physical compressed originals and post-cold-restart commits.
     Java's independent RSA/fencing drill remains the authority; this file
     consistency check alone cannot produce a P0 success or grant."""
     copies = []
     for side, node in (("a", "DemoSvrA"), ("b", "DemoSvrB")):
         root = directory / ("data-" + side) / "DemoSvr" / node / "P000"
-        old, current = root / "epoch-2", root / "epoch-4"
+        old, current = root / ("epoch-" + str(original_epoch)), root / ("epoch-" + str(restart_epoch))
         if (old / "business.wal").exists() or (old / "business.wal").is_symlink():
             raise ValueError("Automatic WAL reclaim did not remove the retired raw copy")
         archives = list((old / "sealed-wal-history").glob("*.wal.gz"))
@@ -381,15 +382,15 @@ def verify_automatic_wal_reclaim(directory, require_concurrent_read=False):
         if len(raw) < 28:
             raise ValueError("Truncated reclaimed original frame")
         magic, epoch, sequence, size, crc = struct.unpack_from(">IqqII", raw)
-        if (magic != 0x43425731 or epoch != 2 or sequence != 1 or size <= 0
+        if (magic != 0x43425731 or epoch != original_epoch or sequence != 1 or size <= 0
                 or len(raw) != 28 + size or zlib.crc32(struct.pack(">qq", epoch, sequence) + raw[28:]) != crc):
             raise ValueError("Reclaimed original frame identity/CRC differs")
         prefix = hashlib.sha256(raw).hexdigest()
-        if archives[0].name != "P000-epoch2-seq1-" + prefix + ".wal.gz":
+        if archives[0].name != "P000-epoch" + str(original_epoch) + "-seq1-" + prefix + ".wal.gz":
             raise ValueError("Compressed original lost its certified coordinates")
         live = (current / "business.wal").read_bytes()
-        for epoch, data, expected_head in ((old, raw, 1), (current, live, 2)):
-            coordinate = 2 if epoch == old else 4
+        for epoch, data, expected_head in ((old, raw, 1), (current, live, restart_head)):
+            coordinate = original_epoch if epoch == old else restart_epoch
             records = cumulative_record_metadata((epoch / "commit-index/commits.wal").read_bytes(),
                                                 coordinate, "P000", {"DemoSvrA", "DemoSvrB"})
             if not records or records[-1] != (expected_head, hashlib.sha256(data).hexdigest()):
@@ -397,10 +398,12 @@ def verify_automatic_wal_reclaim(directory, require_concurrent_read=False):
         copies.append((raw, live))
     if copies[0] != copies[1]:
         raise ValueError("Automatic WAL reclaim physical voters disagree")
-    proof = {"original_epoch": 2, "original_head": 1, "cold_restart_epoch": 4,
-            "cold_restart_committed_head": 2, "original_wal_sha256": hashlib.sha256(copies[0][0]).hexdigest(),
+    proof = {"original_epoch": original_epoch, "original_head": 1, "cold_restart_epoch": restart_epoch,
+            "cold_restart_committed_head": restart_head, "original_wal_sha256": hashlib.sha256(copies[0][0]).hexdigest(),
             "post_restart_wal_sha256": hashlib.sha256(copies[0][1]).hexdigest()}
     if require_concurrent_read:
+        if original_epoch != 2:
+            raise ValueError("Original concurrent-read proof is scoped to Epoch 2")
         match = re.fullmatch(r"currentReads=([1-9][0-9]*) archivedReads=([1-9][0-9]*) "
                              r"epoch=2 sequence=1 sha256=([a-f0-9]{64}) "
                              r"rawA=false rawB=false registry=actual\n",
@@ -416,6 +419,16 @@ def verify_one_sided_wal_reclaim(directory, require_concurrent_read=False):
             or (directory / "DemoSvrB.rotation-bytes").read_text() != "31"):
         raise ValueError("One-sided WAL rotation did not retain the actual zero-threshold peer")
     return verify_automatic_wal_reclaim(directory, require_concurrent_read)
+
+
+def verify_successive_wal_reclaim(directory):
+    if ((directory / "DemoSvrA.rotation-bytes").read_text() != "0"
+            or (directory / "DemoSvrB.rotation-bytes").read_text() != "31"
+            or (directory / "a-successive-archive-read-proof").read_text()
+                != "epochs=2,4 heads=1,1 currentEpoch=6 rawA=false rawB=false registry=actual\n"):
+        raise ValueError("Successive reclaim lacks original rotation settings and actual historical reads")
+    return {"first": verify_automatic_wal_reclaim(directory, True, 2, 6, 1),
+            "second": verify_automatic_wal_reclaim(directory, False, 4, 6, 1)}
 
 
 def main():
@@ -552,6 +565,17 @@ def main():
             if wal_reclaim is None:
                 raise ValueError("One-sided WAL rotation cannot replace the original physical rotation gate")
             wal_reclaim['one_sided_rotation'] = reclaimed
+        if "retiredWalCompactsAcrossSuccessiveRotationsWithoutLosingOlderHistory" in poison_source.read_text():
+            scenarios.append("successive-wal-rotations")
+            for marker in ("T554_SUCCESSIVE_ACTUAL_REGISTRY_READ_DURING_WAL_RECLAIM_PASS",
+                           "T554_SUCCESSIVE_BOTH_STRICT_PREFIXES_RECLAIMED_WITH_ORIGINAL_HISTORY_READ_PASS",
+                           "T554_SUCCESSIVE_COMPACTED_HISTORY_BOTH_PHYSICAL_VOTERS_RESTART_REPLAY_AND_NEW_QUORUM_ACK_PASS",
+                           "T554_SUCCESSIVE_AUTOMATIC_STRICT_WAL_ROTATION_WITH_LIVE_VOTERS_PASS"):
+                if len(re.findall(r"^[.]*" + marker + "$", log, re.M)) != 1:
+                    raise ValueError("Successive WAL reclaim lacks its complete physical cold-replay proof")
+            if wal_reclaim is None:
+                raise ValueError("Successive WAL reclaim cannot replace the original rotation gate")
+            wal_reclaim['successive_rotations'] = verify_successive_wal_reclaim(evidence_root / "successive-wal-rotations")
         for scenario in scenarios:
             directory = evidence_root / scenario
             for required in ("DemoSvrA.log", "DemoSvrB.log", "final-manifest.txt"):

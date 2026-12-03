@@ -73,6 +73,28 @@ class PhysicalEvidenceSealTest(unittest.TestCase):
             target.write_bytes(gzip.compress(original+b'corrupt'))
             with self.assertRaises(ValueError):SEAL['verify_automatic_wal_reclaim'](root)
 
+            # Two reclaimed epochs and a new strict commit after E6 restart.
+            for base in sides:
+                for epoch in (2, 4, 6):
+                    raw=wal(epoch,1);directory=base/('epoch-'+str(epoch))
+                    (directory/'commit-index').mkdir(parents=True,exist_ok=True)
+                    (directory/'commit-index/commits.wal').write_bytes(index(epoch,1,raw))
+                    if epoch==6:(directory/'business.wal').write_bytes(raw)
+                    else:
+                        (directory/'business.wal').unlink(missing_ok=True)
+                        archive=directory/'sealed-wal-history';archive.mkdir(exist_ok=True)
+                        (archive/('P000-epoch'+str(epoch)+'-seq1-'+hashlib.sha256(raw).hexdigest()+'.wal.gz')).write_bytes(gzip.compress(raw))
+            successive=root/'a-successive-archive-read-proof'
+            successive.write_text('epochs=2,4 heads=1,1 currentEpoch=6 rawA=false rawB=false registry=actual\n')
+            self.assertEqual(4,SEAL['verify_successive_wal_reclaim'](root)['second']['original_epoch'])
+            (sides[1]/'epoch-4/business.wal').write_bytes(wal(4,1))
+            with self.assertRaises(ValueError):SEAL['verify_successive_wal_reclaim'](root)
+            (sides[1]/'epoch-4/business.wal').unlink()
+            second=next((sides[1]/'epoch-4/sealed-wal-history').glob('*.gz'));saved=second.read_bytes();second.unlink()
+            with self.assertRaises(ValueError):SEAL['verify_successive_wal_reclaim'](root)
+            second.write_bytes(saved);successive.write_text(successive.read_text().replace('currentEpoch=6','currentEpoch=4'))
+            with self.assertRaises(ValueError):SEAL['verify_successive_wal_reclaim'](root)
+
     def test_async_pipeline_checks_original_65_frames_and_both_cumulative_copies(self):
         # Synthetic format audit only. Dummy signatures do not authorize any
         # commit, customer ACK or real P0 result.

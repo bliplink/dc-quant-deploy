@@ -1,10 +1,16 @@
 # Common 主快照自动归档
 
-## 现役维护最新结果（2026-12-03 11:28）
+## 现役维护最新结果（2026-12-03 11:45）
+
+连续多轮回收缺口已在独立 Common 复现并定向修复：E2 两侧 raw 回收成功后，真实后台继续轮转至 E6；E4 一侧回收 raw 后，旧代码核验更早历史时重复打开该文件，出现 `NoSuchFileException`，另一侧回收及旧序号读取停滞。原失败日志和物理现场保留。新代码复用该轮原双提交索引、退役签名、双侧安装记录和双签镜像作为原有检查点，同时递归保留消费者仍需要的更早已认证谱系，不重开已回收 raw、不跳过旧坐标，不增加证明或更改 ACK／Fencing。新用例已完成 E2／E4 双侧回收、原 Registry 的旧序号读取、两节点冷启动和 E6 新严格双副本写入，零跳过；回读物理格式及篡改检查通过。源码 `e7ad50ecb673c6cfb53ca971496e32c91cd83a3b` 已推送；此定向成功不能代替完整 P0，也尚未部署。[修复前失败](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/successive-reclaim-before.log) · [修复后真实进程](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/successive-reclaim-after.log) · [物理回读](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/successive-reclaim-focused-proof.json)
+
+11:31，前一版 `f657760` 的资格检查为优先复现上述已见于现役后台的边界而主动中止，保留为 NO-GO；此前已完成的独立检查不充当完整资格。11:40 起，在全新目录串行运行 `e7ad50e` 的全部 P0，冻结 JAR 为 `b7b33c83a42ea47ba5920690a2c62c8a5489c7978f08ec8fe7d2daaf7854dff3`，增加连续轮转真实物理门禁和对应封印，现役业务进程未更换。另有 22 项定向检查发现／19 项执行／3 项可选历史外部跳过、零失败；主快照归档 14 项检查通过。[主动停止说明](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/retained-window-candidate/qualification/operator-stop-reason.json) · [当前完整资格](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/successive-reclaim-candidate/qualification/state.json)
+
+11:35，十租户仍有 400 笔 Robot 报价，五分钟 599 个唯一点价成交，过账配对无差异，投影延迟为 0 秒。11:31 主快照归档处理 20 份镜像，释放 342,888,448 字节。原 VM 文件系统已启用在线 `discard`，另有每周空闲块回收；本次只读核对与 dry-run 不改挂载、定时器或文件。Mac 最新约 35 GiB 可用，不能将 VM 内空闲容量当作 Mac 同等可用容量。[本轮持续业务](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/readonly-status-1135-business.json)
 
 扩大日志回读窗口后，现役两侧确实已有原 WAL 自动回收事件：A 为 P139／P140／P187／P228，B 为 P011／P065／P066。这不等于每个分区两侧均回收完成。抽查 P011 E16（1,334 条）和 P139 E13（302 条），两侧 gzip 原件的解压 SHA-256、全部帧序号及 CRC 一致，分别有一侧 raw 已回收、另一侧尚存。现任主节点经实际 Common Registry 仍能读取原头序号，返回正确原 Epoch 和当前 Epoch；未执行重启、删除或业务 apply。两侧仅用 gzip 冷重放的现场验收、Trade 接入以及全部历史容量上限仍未完成。[实际回收日志](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/readonly-status-1113/retained-raw-events.json) · [两侧压缩件与帧核对](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/readonly-status-1113/archive-pairs/proof.json) · [现役原坐标读取](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/readonly-status-1113/archived-coordinate-read/proof.json)
 
-`f657760`／`b6541c2…` 的同配置完整首轮诊断完成，接管 91,992 ms、首次 Home 327,137 ms、256 分区物理文件一致；这不是完整资格或生产性能通过。已于 11:23 在全新目录开始全部 P0 检查，单 JVM 组串行执行，保留 15 秒租约与全部失败门槛，不更改现役服务。[当前完整资格进度](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/retained-window-candidate/qualification/state.json)
+`f657760`／`b6541c2…` 的同配置完整首轮诊断完成，接管 91,992 ms、首次 Home 327,137 ms、256 分区物理文件一致；这不是完整资格或生产性能通过。11:23 开始的完整资格已按上文在新问题复现前主动中止并保留 NO-GO，未更改现役服务。[原完整资格记录](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/retained-window-candidate/qualification/state.json)
 
 11:12 只读核验：Order／Trade 各 256 严格 Home，四个实际运行时各有 256 正确角色、128 写角色、零恢复占用。原十租户 Robot 继续运行；最近五分钟 971 个唯一点价成交，费用／盈亏过账配对无差异，投影延迟约 2 秒。完整财务游标检查通过：50 余额、50 持仓、10 水位及 1,016,739 个前驱链接无差异。11:11 的定时快照归档完成 20 份镜像，释放 391,618,560 字节；Mac／Colima 分别约 36／75 GiB 可用，09:00 后无新的内核警告。四个业务节点最近三十分钟均未记录原 WAL 回收事件，不能将快照压缩当作现场 WAL 回收验收。[实际角色与归档观察](/Users/kong/.opentradingcore/t554-wal-reclaim-20261203/readonly-status-1113/proof.json)
 
