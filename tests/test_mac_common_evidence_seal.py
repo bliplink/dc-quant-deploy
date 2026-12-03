@@ -44,6 +44,25 @@ class PhysicalEvidenceSealTest(unittest.TestCase):
                 name='P000-epoch2-seq1-'+hashlib.sha256(original).hexdigest()+'.wal.gz'
                 (archive/name).write_bytes(gzip.compress(original))
             self.assertEqual(2,SEAL['verify_automatic_wal_reclaim'](root)['cold_restart_committed_head'])
+            (root/'DemoSvrA.rotation-bytes').write_text('0')
+            (root/'DemoSvrB.rotation-bytes').write_text('31')
+            self.assertEqual(2,SEAL['verify_one_sided_wal_reclaim'](root)['cold_restart_committed_head'])
+            for node,bad in [('DemoSvrA','31'),('DemoSvrB','0')]:
+                marker=root/(node+'.rotation-bytes');prior=marker.read_text();marker.write_text(bad)
+                with self.assertRaises(ValueError):SEAL['verify_one_sided_wal_reclaim'](root)
+                marker.write_text(prior)
+            concurrent=root/'a-concurrent-retired-archive-read-proof'
+            good=('currentReads=2 archivedReads=1 epoch=2 sequence=1 sha256='
+                  +hashlib.sha256(original[28:]).hexdigest()+' rawA=false rawB=false registry=actual\n')
+            concurrent.write_text(good)
+            self.assertEqual({'current':2,'archived':1},SEAL['verify_one_sided_wal_reclaim'](root,True)['concurrent_registry_reads'])
+            for bad in (good.replace('currentReads=2','currentReads=1'),
+                        good.replace('archivedReads=1','archivedReads=0'),
+                        good.replace('registry=actual','registry=copied'),
+                        good.replace(hashlib.sha256(original[28:]).hexdigest(),'0'*64)):
+                concurrent.write_text(bad)
+                with self.assertRaises(ValueError):SEAL['verify_one_sided_wal_reclaim'](root,True)
+            concurrent.write_text(good)
             (sides[1]/'epoch-2/business.wal').write_bytes(original)
             with self.assertRaises(ValueError):SEAL['verify_automatic_wal_reclaim'](root)
             (sides[1]/'epoch-2/business.wal').unlink()

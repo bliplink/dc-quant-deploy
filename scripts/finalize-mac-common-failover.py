@@ -361,7 +361,7 @@ def declared_junit_tests(source):
     return len(re.findall(r"^\s*@Test(?=\s|\(|$)", source, re.M))
 
 
-def verify_automatic_wal_reclaim(directory):
+def verify_automatic_wal_reclaim(directory, require_concurrent_read=False):
     """Audit physical compressed originals and post-cold-restart commits.
     Java's independent RSA/fencing drill remains the authority; this file
     consistency check alone cannot produce a P0 success or grant."""
@@ -378,6 +378,12 @@ def verify_automatic_wal_reclaim(directory):
             raw = source.read(1024 * 1024 + 1)
         if not 0 < len(raw) <= 1024 * 1024:
             raise ValueError("Unexpected automatic reclaim fixture WAL size")
+        if len(raw) < 28:
+            raise ValueError("Truncated reclaimed original frame")
+        magic, epoch, sequence, size, crc = struct.unpack_from(">IqqII", raw)
+        if (magic != 0x43425731 or epoch != 2 or sequence != 1 or size <= 0
+                or len(raw) != 28 + size or zlib.crc32(struct.pack(">qq", epoch, sequence) + raw[28:]) != crc):
+            raise ValueError("Reclaimed original frame identity/CRC differs")
         prefix = hashlib.sha256(raw).hexdigest()
         if archives[0].name != "P000-epoch2-seq1-" + prefix + ".wal.gz":
             raise ValueError("Compressed original lost its certified coordinates")
@@ -391,9 +397,25 @@ def verify_automatic_wal_reclaim(directory):
         copies.append((raw, live))
     if copies[0] != copies[1]:
         raise ValueError("Automatic WAL reclaim physical voters disagree")
-    return {"original_epoch": 2, "original_head": 1, "cold_restart_epoch": 4,
+    proof = {"original_epoch": 2, "original_head": 1, "cold_restart_epoch": 4,
             "cold_restart_committed_head": 2, "original_wal_sha256": hashlib.sha256(copies[0][0]).hexdigest(),
             "post_restart_wal_sha256": hashlib.sha256(copies[0][1]).hexdigest()}
+    if require_concurrent_read:
+        match = re.fullmatch(r"currentReads=([1-9][0-9]*) archivedReads=([1-9][0-9]*) "
+                             r"epoch=2 sequence=1 sha256=([a-f0-9]{64}) "
+                             r"rawA=false rawB=false registry=actual\n",
+                             (directory / "a-concurrent-retired-archive-read-proof").read_text())
+        if not match or int(match[1]) < 2 or match[3] != hashlib.sha256(copies[0][0][28:]).hexdigest():
+            raise ValueError("Missing actual registry reads across physical raw-WAL reclaim")
+        proof['concurrent_registry_reads'] = {'current': int(match[1]), 'archived': int(match[2])}
+    return proof
+
+
+def verify_one_sided_wal_reclaim(directory, require_concurrent_read=False):
+    if ((directory / "DemoSvrA.rotation-bytes").read_text() != "0"
+            or (directory / "DemoSvrB.rotation-bytes").read_text() != "31"):
+        raise ValueError("One-sided WAL rotation did not retain the actual zero-threshold peer")
+    return verify_automatic_wal_reclaim(directory, require_concurrent_read)
 
 
 def main():
@@ -430,6 +452,7 @@ def main():
     poison_source = result / "source/src/test/java/com/app/common/replication/CommonCertifiedLivePoisonRecoveryTest.java"
     poison_evidence = {}
     wal_reclaim = None
+    concurrent_read = False
     if poison_source.is_file():
         mixed_strict_tail = "a-async-strict-tail-home-proof" in poison_source.read_text()
         poison_tests = declared_junit_tests(poison_source.read_text())
@@ -511,7 +534,24 @@ def main():
                            "T554_AUTOMATIC_STRICT_WAL_ROTATION_WITH_LIVE_VOTERS_PASS"):
                 if len(re.findall(r"^[.]*" + marker + "$", log, re.M)) != 1:
                     raise ValueError("Automatic WAL rotation/reclaim lacks its genuine physical restart proof")
-            wal_reclaim = verify_automatic_wal_reclaim(evidence_root / "planned-wal-rotation")
+            concurrent_read = "a-concurrent-retired-archive-read-proof" in poison_source.read_text()
+            if concurrent_read and len(re.findall(r"^[.]*T554_ACTUAL_REGISTRY_READ_DURING_WAL_RECLAIM_PASS$", log, re.M)) != 1:
+                raise ValueError("Automatic WAL reclaim lacks actual concurrent registry read proof")
+            wal_reclaim = verify_automatic_wal_reclaim(evidence_root / "planned-wal-rotation", concurrent_read)
+        if "retiredWalCompactsOnBothVotersWhenOnlyOneInitiatesRotation" in poison_source.read_text():
+            scenarios.append("one-sided-wal-rotation")
+            for marker in ("T554_ONE_SIDED_AUTOMATIC_STRICT_RAW_RECLAIM_BOTH_AUTHENTICATED_HISTORIES_PRESERVED_PASS",
+                           "T554_ONE_SIDED_COMPACTED_HISTORY_BOTH_PHYSICAL_VOTERS_RESTART_REPLAY_AND_NEW_QUORUM_ACK_PASS",
+                           "T554_ONE_SIDED_AUTOMATIC_STRICT_WAL_ROTATION_WITH_LIVE_VOTERS_PASS"):
+                if len(re.findall(r"^[.]*" + marker + "$", log, re.M)) != 1:
+                    raise ValueError("One-sided WAL rotation lacks both voters' reclaim and cold replay proof")
+            directory = evidence_root / "one-sided-wal-rotation"
+            if concurrent_read and len(re.findall(r"^[.]*T554_ONE_SIDED_ACTUAL_REGISTRY_READ_DURING_WAL_RECLAIM_PASS$", log, re.M)) != 1:
+                raise ValueError("One-sided WAL reclaim lacks actual concurrent registry read proof")
+            reclaimed = verify_one_sided_wal_reclaim(directory, concurrent_read)
+            if wal_reclaim is None:
+                raise ValueError("One-sided WAL rotation cannot replace the original physical rotation gate")
+            wal_reclaim['one_sided_rotation'] = reclaimed
         for scenario in scenarios:
             directory = evidence_root / scenario
             for required in ("DemoSvrA.log", "DemoSvrB.log", "final-manifest.txt"):
