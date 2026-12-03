@@ -177,6 +177,15 @@ def main():
     if (not re.fullmatch('[a-f0-9]{64}', expected) or sha(jar) != expected
             or not re.fullmatch('[a-f0-9]{40}', revision)):
         parser.error('Frozen candidate identity does not match its original JAR')
+    common = Path(os.environ.get('MAC_DEMO_COMMON_SOURCE', str(REPO / 'sources/common'))).resolve(strict=True)
+    fixture = os.environ.get('MAC_DEMO_COMMON_P0_FIXTURE_REVISION', revision)
+    # Fail before the long fault suite if its final physical runner cannot
+    # resolve the exact fixture in the same repository as the candidate.
+    subprocess.run(['git', '-C', str(common), 'rev-parse', '--verify',
+                    '--end-of-options', fixture + '^{commit}'],
+                   check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['git', '-C', str(common), 'diff', '--quiet', revision, fixture,
+                    '--', 'pom.xml', 'src/main'], check=True)
     work = candidate / 'qualification'
     if work.exists():
         parser.error('Candidate already has a qualification attempt; preserve it and freeze a new candidate')
@@ -203,7 +212,7 @@ def main():
              'business_mutations': False, 'stages': [], 'production_go': False}
     # The full verifier can run native and Home faults in separate JVMs.
     # Start it after the shorter-lease focused probes finish.
-    env = dict(os.environ, JAVA_HOME=str(java),
+    env = dict(os.environ, JAVA_HOME=str(java), MAC_DEMO_COMMON_SOURCE=str(common),
                MAC_DEMO_COMMON_PARALLEL_P0_JVMS=os.environ.get('MAC_DEMO_COMMON_PARALLEL_P0_JVMS', 'true'))
     full = full_output = None
 
