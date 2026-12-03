@@ -124,7 +124,7 @@ def verify_live_role_census(directory):
         raise ValueError("Returned Common voters did not retain independent stable live processes")
 
 
-def cumulative_record_metadata(raw, epoch, partition, nodes):
+def cumulative_record_metadata(raw, epoch, partition, nodes, rebased_head=None, certificates=None):
     """Check the actual model and chain after Java's RSA verification.
     This metadata audit cannot authorize a commit, an ACK or READY."""
     if len(raw) < 8 or struct.unpack_from(">II", raw) != (0x4f544353, 2):
@@ -152,12 +152,15 @@ def cumulative_record_metadata(raw, epoch, partition, nodes):
         e, seq, prior = struct.unpack_from(">qqq", body, offset)
         prefix, offset = utf(body, offset + 24)
         prior_hash, offset = utf(body, offset)
-        if (e != epoch or not previous < seq <= previous + 64 or prior != previous
+        bounded_step = previous < seq <= previous + 64
+        if not records and rebased_head is not None:
+            bounded_step = seq == rebased_head
+        if (e != epoch or not bounded_step or prior != previous
                 or prior_hash != previous_hash or not re.fullmatch(r"[a-f0-9]{64}", prefix)
                 or len(body) - offset < 4 or struct.unpack_from(">I", body, offset)[0] != 2):
             raise ValueError("Cumulative runtime chain or original frontier mismatch")
         offset += 4
-        voters = set()
+        voters, original_votes = set(), []
         for _ in range(2):
             if len(body) - offset < 4:
                 raise ValueError("Missing actual cumulative voter")
@@ -181,9 +184,12 @@ def cumulative_record_metadata(raw, epoch, partition, nodes):
                     or len(vote) != at + 4 + signature):
                 raise ValueError("Actual cumulative voter metadata does not bind its original commit")
             voters.add(node)
+            original_votes.append(vote)
         if voters != nodes or offset != len(body):
             raise ValueError("Incomplete or trailing cumulative physical evidence")
         records.append((seq, prefix))
+        if certificates is not None:
+            certificates.append((member, e, seq, prefix, tuple(original_votes)))
         previous, previous_hash = seq, hashlib.sha256(body).hexdigest()
         position += size + 8
     return records
@@ -362,7 +368,8 @@ def declared_junit_tests(source):
 
 
 def verify_automatic_wal_reclaim(directory, require_concurrent_read=False,
-                                 original_epoch=2, restart_epoch=4, restart_head=2):
+                                 original_epoch=2, restart_epoch=4, restart_head=2,
+                                 original_head=1, rebased=False):
     """Audit physical compressed originals and post-cold-restart commits.
     Java's independent RSA/fencing drill remains the authority; this file
     consistency check alone cannot produce a P0 success or grant."""
@@ -381,24 +388,36 @@ def verify_automatic_wal_reclaim(directory, require_concurrent_read=False,
             raise ValueError("Unexpected automatic reclaim fixture WAL size")
         if len(raw) < 28:
             raise ValueError("Truncated reclaimed original frame")
-        magic, epoch, sequence, size, crc = struct.unpack_from(">IqqII", raw)
-        if (magic != 0x43425731 or epoch != original_epoch or sequence != 1 or size <= 0
-                or len(raw) != 28 + size or zlib.crc32(struct.pack(">qq", epoch, sequence) + raw[28:]) != crc):
-            raise ValueError("Reclaimed original frame identity/CRC differs")
+        position, first_payload = 0, None
+        for expected_seq in range(1, original_head + 1):
+            if len(raw) - position < 28:
+                raise ValueError("Truncated reclaimed original frame")
+            magic, epoch, sequence, size, crc = struct.unpack_from(">IqqII", raw, position)
+            payload = raw[position + 28:position + 28 + size]
+            if (magic != 0x43425731 or epoch != original_epoch or sequence != expected_seq
+                    or not 0 < size <= 1024 * 1024 or len(payload) != size
+                    or zlib.crc32(struct.pack(">qq", epoch, sequence) + payload) != crc):
+                raise ValueError("Reclaimed original frame identity/CRC differs")
+            if first_payload is None:
+                first_payload = payload
+            position += 28 + size
+        if position != len(raw):
+            raise ValueError("Reclaimed history exceeds its original committed frontier")
         prefix = hashlib.sha256(raw).hexdigest()
-        if archives[0].name != "P000-epoch" + str(original_epoch) + "-seq1-" + prefix + ".wal.gz":
+        if archives[0].name != "P000-epoch" + str(original_epoch) + "-seq" + str(original_head) + "-" + prefix + ".wal.gz":
             raise ValueError("Compressed original lost its certified coordinates")
         live = (current / "business.wal").read_bytes()
-        for epoch, data, expected_head in ((old, raw, 1), (current, live, restart_head)):
+        for epoch, data, expected_head in ((old, raw, original_head), (current, live, restart_head)):
             coordinate = original_epoch if epoch == old else restart_epoch
             records = cumulative_record_metadata((epoch / "commit-index/commits.wal").read_bytes(),
-                                                coordinate, "P000", {"DemoSvrA", "DemoSvrB"})
+                                                coordinate, "P000", {"DemoSvrA", "DemoSvrB"},
+                                                rebased_head=original_head if rebased and epoch == old else None)
             if not records or records[-1] != (expected_head, hashlib.sha256(data).hexdigest()):
                 raise ValueError("Reclaimed history or cold restart WAL differs from the committed frontier")
         copies.append((raw, live))
     if copies[0] != copies[1]:
         raise ValueError("Automatic WAL reclaim physical voters disagree")
-    proof = {"original_epoch": original_epoch, "original_head": 1, "cold_restart_epoch": restart_epoch,
+    proof = {"original_epoch": original_epoch, "original_head": original_head, "cold_restart_epoch": restart_epoch,
             "cold_restart_committed_head": restart_head, "original_wal_sha256": hashlib.sha256(copies[0][0]).hexdigest(),
             "post_restart_wal_sha256": hashlib.sha256(copies[0][1]).hexdigest()}
     if require_concurrent_read:
@@ -408,9 +427,44 @@ def verify_automatic_wal_reclaim(directory, require_concurrent_read=False,
                              r"epoch=2 sequence=1 sha256=([a-f0-9]{64}) "
                              r"rawA=false rawB=false registry=actual\n",
                              (directory / "a-concurrent-retired-archive-read-proof").read_text())
-        if not match or int(match[1]) < 2 or match[3] != hashlib.sha256(copies[0][0][28:]).hexdigest():
+        if not match or int(match[1]) < 2 or match[3] != hashlib.sha256(first_payload).hexdigest():
             raise ValueError("Missing actual registry reads across physical raw-WAL reclaim")
         proof['concurrent_registry_reads'] = {'current': int(match[1]), 'archived': int(match[2])}
+    return proof
+
+
+def verify_retired_index_compaction(directory):
+    """Retain both original RSA vote payloads after real live/cold Java checks."""
+    if ((directory / "DemoSvrA.rotation-bytes").read_text() != "0"
+            or (directory / "DemoSvrB.rotation-bytes").read_text() != "2480"):
+        raise ValueError("Retired index drill lacks the original one-sided rotation settings")
+    proof = verify_automatic_wal_reclaim(directory, True, original_head=80, rebased=True)
+    sizes, originals = [], []
+    for side, node in (("a", "DemoSvrA"), ("b", "DemoSvrB")):
+        before = (directory / ("pre-reclaim-" + side + "-index/commits.wal")).read_bytes()
+        after = (directory / ("data-" + side) / "DemoSvr" / node
+                 / "P000/epoch-2/commit-index/commits.wal").read_bytes()
+        old_votes, new_votes = [], []
+        old = cumulative_record_metadata(before, 2, "P000", {"DemoSvrA", "DemoSvrB"}, certificates=old_votes)
+        new = cumulative_record_metadata(after, 2, "P000", {"DemoSvrA", "DemoSvrB"},
+                                         rebased_head=80, certificates=new_votes)
+        if (len(before) <= 65552 or not 0 < len(after) < len(before)
+                or len(old) != 80 or len(new) != 1 or old[-1] != new[0]
+                or old_votes[-1] != new_votes[0]):
+            raise ValueError("Retired index changed the original head votes or retained the redundant chain")
+        raw = (directory / ("pre-reclaim-" + side + ".wal")).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != proof['original_wal_sha256']:
+            raise ValueError("Retired index drill changed its original physical WAL")
+        sizes.extend((len(before), len(after)))
+        originals.append(old_votes[-1])
+        proof[side] = {'original_bytes': len(before), 'compacted_bytes': len(after),
+                       'original_sha256': hashlib.sha256(before).hexdigest(),
+                       'compacted_sha256': hashlib.sha256(after).hexdigest()}
+    expected = ("epoch=2 head=80 originalA=%d compactA=%d originalB=%d compactB=%d "
+                "originalVotes=true rawA=false rawB=false\n") % tuple(sizes)
+    if (originals[0] != originals[1]
+            or (directory / "retired-index-compaction-proof.txt").read_text() != expected):
+        raise ValueError("Retired index physical voters disagree or lack their original size proof")
     return proof
 
 
@@ -576,6 +630,18 @@ def main():
             if wal_reclaim is None:
                 raise ValueError("Successive WAL reclaim cannot replace the original rotation gate")
             wal_reclaim['successive_rotations'] = verify_successive_wal_reclaim(evidence_root / "successive-wal-rotations")
+        if "retiredCumulativeIndexRebasesWithLiveVotersAndColdReplay" in poison_source.read_text():
+            scenarios.append("retired-index-compaction")
+            for marker in ("T554_RETIRED_CUMULATIVE_INDEX_BOTH_ORIGINAL_HEAD_VOTES_REBASED_PASS",
+                           "T554_RETIRED_INDEX_ACTUAL_REGISTRY_READ_DURING_WAL_RECLAIM_PASS",
+                           "T554_RETIRED_INDEX_AUTOMATIC_STRICT_RAW_RECLAIM_BOTH_AUTHENTICATED_HISTORIES_PRESERVED_PASS",
+                           "T554_RETIRED_INDEX_COMPACTED_HISTORY_BOTH_PHYSICAL_VOTERS_RESTART_REPLAY_AND_NEW_QUORUM_ACK_PASS",
+                           "T554_RETIRED_INDEX_AUTOMATIC_STRICT_WAL_ROTATION_WITH_LIVE_VOTERS_PASS"):
+                if len(re.findall(r"^[.]*" + marker + "$", log, re.M)) != 1:
+                    raise ValueError("Retired cumulative index lacks original votes, archive reads or cold strict commits")
+            if wal_reclaim is None:
+                raise ValueError("Retired index compaction cannot replace the original WAL rotation gate")
+            wal_reclaim['retired_commit_index'] = verify_retired_index_compaction(evidence_root / "retired-index-compaction")
         for scenario in scenarios:
             directory = evidence_root / scenario
             for required in ("DemoSvrA.log", "DemoSvrB.log", "final-manifest.txt"):

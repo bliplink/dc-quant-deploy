@@ -11,6 +11,78 @@ SEAL = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/finaliz
 
 
 class PhysicalEvidenceSealTest(unittest.TestCase):
+    def test_retired_index_requires_original_votes_full_history_and_cold_commit(self):
+        # Byte-format audit only; these dummy signatures cannot qualify P0.
+        import gzip
+        def utf(value):
+            raw = value.encode('ascii')
+            return struct.pack('>H', len(raw)) + raw
+        def wal(epoch, count):
+            payload = bytes((5, 3, 5))
+            return b''.join(struct.pack('>IqqII', 0x43425731, epoch, seq, 3,
+                zlib.crc32(struct.pack('>qq', epoch, seq) + payload)) + payload
+                for seq in range(1, count + 1))
+        def index(epoch, raw, count, compact=False, signature=bytes(256)):
+            stream, previous, prior_hash = struct.pack('>II', 0x4f544353, 2), 0, 'GENESIS'
+            for seq in ([count] if compact else range(1, count + 1)):
+                prefix = hashlib.sha256(raw[:31 * seq]).hexdigest()
+                votes = [(struct.pack('>I', 2) + utf(node) + utf('P000')
+                          + struct.pack('>qq', epoch, seq) + utf(prefix) + utf('a' * 64)
+                          + struct.pack('>I', len(signature)) + signature)
+                         for node in ('DemoSvrA', 'DemoSvrB')]
+                record = (struct.pack('>II', 0x4f544357, 2) + utf('a' * 64)
+                          + struct.pack('>qqq', epoch, seq, previous) + utf(prefix)
+                          + utf(prior_hash) + struct.pack('>I', 2)
+                          + b''.join(struct.pack('>I', len(v)) + v for v in votes))
+                stream += struct.pack('>II', len(record), zlib.crc32(record)) + record
+                previous, prior_hash = seq, hashlib.sha256(record).hexdigest()
+            return stream
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            original, current = wal(2, 80), wal(4, 2)
+            before, after = index(2, original, 80), index(2, original, 80, True)
+            indexes = []
+            for side, node in (('a', 'DemoSvrA'), ('b', 'DemoSvrB')):
+                base = root / ('data-' + side) / 'DemoSvr' / node / 'P000'
+                for epoch, data, commits in ((2, original, after), (4, current, index(4, current, 2))):
+                    directory = base / ('epoch-' + str(epoch))
+                    (directory / 'commit-index').mkdir(parents=True)
+                    path = directory / 'commit-index/commits.wal'
+                    path.write_bytes(commits)
+                    if epoch == 4:
+                        (directory / 'business.wal').write_bytes(data)
+                    else:
+                        indexes.append(path)
+                        archive = directory / 'sealed-wal-history'
+                        archive.mkdir()
+                        (archive / ('P000-epoch2-seq80-' + hashlib.sha256(original).hexdigest()
+                                    + '.wal.gz')).write_bytes(gzip.compress(original))
+                captured = root / ('pre-reclaim-' + side + '-index')
+                captured.mkdir()
+                (captured / 'commits.wal').write_bytes(before)
+                (root / ('pre-reclaim-' + side + '.wal')).write_bytes(original)
+            (root / 'DemoSvrA.rotation-bytes').write_text('0')
+            (root / 'DemoSvrB.rotation-bytes').write_text('2480')
+            (root / 'a-concurrent-retired-archive-read-proof').write_text(
+                'currentReads=2 archivedReads=1 epoch=2 sequence=1 sha256='
+                + hashlib.sha256(original[28:31]).hexdigest()
+                + ' rawA=false rawB=false registry=actual\n')
+            marker = root / 'retired-index-compaction-proof.txt'
+            good = ('epoch=2 head=80 originalA=%d compactA=%d originalB=%d compactB=%d '
+                    'originalVotes=true rawA=false rawB=false\n') % (len(before), len(after), len(before), len(after))
+            marker.write_text(good)
+            result = SEAL['verify_retired_index_compaction'](root)
+            self.assertEqual(80, result['original_head'])
+            self.assertEqual(len(after), result['a']['compacted_bytes'])
+            for bad in (before, index(2, original, 80, True, b'x' * 256), after[:-1]):
+                indexes[1].write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    SEAL['verify_retired_index_compaction'](root)
+            indexes[1].write_bytes(after)
+            marker.write_text(good.replace('originalVotes=true', 'originalVotes=false'))
+            with self.assertRaises(ValueError):
+                SEAL['verify_retired_index_compaction'](root)
+
     def test_native_test_count_includes_inline_and_parameterized_annotations(self):
         source = "@Test\npublic void first() {}\n    @Test public void second() {}\n@Test(timeout=1) public void third() {}\n// @Test ignored comment\n"
         self.assertEqual(3, SEAL['declared_junit_tests'](source))
