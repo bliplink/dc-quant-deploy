@@ -267,7 +267,7 @@ fi
 {
   printf 'common_revision=%s\ncommon_sha256=%s\n' "$common_revision" "$common_sha"
   if [[ -n "$verified_common" ]]; then
-    printf 'common_fault_verification=PASS\ncommon_fault_result=%s\n' "$verified_run"
+    printf 'common_fault_verification=PASS\ncommon_fault_result=%s\ncommon_qualification_candidate=%s\n' "$verified_run" "$verified_common"
     if [[ "$require_interrupted" == true ]]; then printf 'common_interrupted_rearm_verified=true\n'; fi
   fi
   printf 'shared_revision=%s\nshared_sha256=%s\n' "$(cat "$out/shared/revision")" "$shared_sha"

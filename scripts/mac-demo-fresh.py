@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import secrets
 import shlex
 import shutil
@@ -638,6 +639,8 @@ def main():
     parser.add_argument("run", help="New absolute run directory")
     parser.add_argument("build", type=Path, help="Directory from build-mac-demo-core.sh")
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--common-wal-rotation-bytes", type=int,
+                        help="Enable physically qualified Common WAL rotation on both fresh voters")
     parser.add_argument("--verify-business", action="store_true", help="Verify the new Demo before releasing rollback")
     for kind in SERVICES:
         parser.add_argument(f"--{kind}-memory-mib", nargs=2, type=int, metavar=("HEAP", "CONTAINER"),
@@ -686,6 +689,20 @@ def main():
                 raise RuntimeError("Fresh protected deployment requires the verified read-only return")
     if automatic_common and not re.fullmatch(r"mac-demo-[0-9]{8}-[0-9]{6}", generation):
         raise ValueError("Protected deployment requires a new timestamped Mac Demo generation")
+    rotation_qualification = None
+    if args.common_wal_rotation_bytes is not None:
+        candidate = images.get("common_qualification_candidate")
+        if not automatic_common or not candidate:
+            raise RuntimeError("WAL rotation needs a complete Common qualification candidate")
+        rotation_qualification = runpy.run_path(str(REPO / "scripts/qualify-mac-common-candidate.py"))[
+            "require_complete_qualification"](Path(candidate), Path(images["common_fault_result"]))
+        if rotation_qualification["common_sha256"] != images["common_sha256"]:
+            raise RuntimeError("WAL rotation qualification differs from both new voter images")
+        # Validate before stopping any original container; the same qualified
+        # Common is installed on both new sides and their witness at birth.
+        runpy.run_path(str(REPO / "scripts/roll-mac-demo-voter.py"))["with_wal_rotation"](
+            ["-e", "JAVA_TOOL_OPTIONS="], args.common_wal_rotation_bytes,
+            rotation_qualification, images["common_sha256"], 8 * 1024 ** 3)
     client_ack_policy = selected_client_ack_policy(images, os.environ.get("MAC_DEMO_CLIENT_ACK_POLICY", "STRICT_QUORUM"))
     recovery_watch_ms = os.environ.get("MAC_DEMO_RECOVERY_WATCH_MS", "200")
     if not re.fullmatch(r"[0-9]{3,4}", recovery_watch_ms) or not 100 <= int(recovery_watch_ms) <= 5000:
@@ -975,6 +992,10 @@ def main():
         for entry in low_pause_gc_environment(gc_observation_environment(
                 client_ack_environment(environment, phase_policy))):
             flags.extend(["-e", entry])
+        if phase == "hostready" and rotation_qualification is not None:
+            flags = runpy.run_path(str(REPO / "scripts/roll-mac-demo-voter.py"))["with_wal_rotation"](
+                flags, args.common_wal_rotation_bytes, rotation_qualification,
+                images["common_sha256"], 8 * 1024 ** 3)
         if automatic_common:
             flags.extend(["-e", f"OTC_PROTECTED_CONTROL_NAMESPACE={namespace}/{kind}"])
         flags.extend(["--label", f"otc.common.client_ack_policy={phase_policy}"])
