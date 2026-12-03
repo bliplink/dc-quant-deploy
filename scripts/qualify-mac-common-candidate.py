@@ -22,8 +22,8 @@ FIXTURE = REPO / 'tests/fixtures/common-release'
 RESULT = re.compile(r'^COMMON_QUALIFICATION_RESULT discovered=(\d+) executed=(\d+) '
                     r'failures=(\d+) ignored=(\d+) skipped=(\d+) passed=(true|false)$', re.M)
 COLD = (
-    ('clean-local-owner', 'localOwnerColdRestartAfterPartialTakeoverKeepsAcknowledgedCommands'),
     ('interrupted-retained-owner', 'localOwnerColdRestartResumesInterruptedRetainedOwnerStage'),
+    ('clean-local-owner', 'localOwnerColdRestartAfterPartialTakeoverKeepsAcknowledgedCommands'),
     ('unpublished-local-tail', 'localOwnerColdRestartRetainsItsUnpublishedTailAndContinuesFromTheSignedHead'),
     ('mixed-cold-full-home', 'localOwnerColdRestartAfterPartialTakeoverKeepsAcknowledgedCommands'),
 )
@@ -274,19 +274,6 @@ def main():
             phase(name, isolated + ['--method', 'com.app.common.replication.' + test_class, method])
             state['partition_isolation'][name] = isolation_result(work, name)
             save()
-        state['live_local'] = {}
-        for name, method in LIVE_LOCAL:
-            live_command = command[:]
-            live_command.insert(1, '-Dt554.fixture.evidence.directory=' + str(work / (name + '-evidence')))
-            log = phase(name, live_command + ['--method',
-                        'com.app.common.replication.CommonCertifiedFirstReadyE2AutomaticRecoveryTest', method])
-            state['live_local'][name] = checked_result(log)
-            marker = ('T554_LIVE_LOCAL_POISON_PERMANENT_FENCE_REJECTED_HEALTHY_SHARD_CONTINUES'
-                      if name == 'live-local-permanent-fence' else
-                      'T554_LIVE_LOCAL_POISON_AUTHENTICATED_REPLAY_SAME_RUNTIME_NO_PEER_AND_EXPORT_PASS')
-            if marker not in log.read_text():
-                raise ValueError('Missing live LOCAL recovery evidence: ' + name)
-            save()
         classes = (work / 'safety-tests.list').read_text().splitlines()
         state['safety'] = checked_result(phase('safety', command + ['--safety', *classes]), safety=True)
         save()
@@ -306,6 +293,7 @@ def main():
         state['cold'] = {}
         for name, method in COLD:
             cold_command = command[:]
+            cold_command.insert(1, '-Dt554.fixture.evidence.directory=' + str(work / (name + '-evidence')))
             if name == 'mixed-cold-full-home':
                 cold_command.insert(1, '-Dt554.verify.cold.owner.complete.return=true')
             log = phase(name, cold_command + ['--method',
@@ -315,6 +303,19 @@ def main():
                 raise ValueError('Missing private-tail cold replay evidence')
             if name == 'mixed-cold-full-home' and 'T554_COLD_LOCAL_OWNER_AUTOMATIC_MIXED_256_HOME_WAL_AND_REARMED_SNAPSHOT_MATCH_PASS' not in log.read_text():
                 raise ValueError('Missing mixed full Home evidence')
+            save()
+        state['live_local'] = {}
+        for name, method in LIVE_LOCAL:
+            live_command = command[:]
+            live_command.insert(1, '-Dt554.fixture.evidence.directory=' + str(work / (name + '-evidence')))
+            log = phase(name, live_command + ['--method',
+                        'com.app.common.replication.CommonCertifiedFirstReadyE2AutomaticRecoveryTest', method])
+            state['live_local'][name] = checked_result(log)
+            marker = ('T554_LIVE_LOCAL_POISON_PERMANENT_FENCE_REJECTED_HEALTHY_SHARD_CONTINUES'
+                      if name == 'live-local-permanent-fence' else
+                      'T554_LIVE_LOCAL_POISON_AUTHENTICATED_REPLAY_SAME_RUNTIME_NO_PEER_AND_EXPORT_PASS')
+            if marker not in log.read_text():
+                raise ValueError('Missing live LOCAL recovery evidence: ' + name)
             save()
         state['current_stage'] = 'full-physical'
         save()
