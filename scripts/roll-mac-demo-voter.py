@@ -27,6 +27,44 @@ ROBOT_TRAFFIC = runpy.run_path(str(HERE / "mac-demo-robot-traffic.py"))
 read, run = FRESH["read"], FRESH["run"]
 
 
+def require_reviewed_class_overlay(path, service, original_image, common):
+    """Deployment inventory only; never grants a role or relaxes Common proof."""
+    value = json.loads(path.read_text())
+    if (set(value) != {"schema", "service", "base_image", "image", "common_sha256",
+                       "source_revision", "classes"}
+            or value["schema"] != 1 or value["service"] != service
+            or value["base_image"] != original_image or value["common_sha256"] != common
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", value["image"])
+            or not re.fullmatch(r"[a-f0-9]{40}", value["source_revision"])
+            or not isinstance(value["classes"], dict) or not 1 <= len(value["classes"]) <= 32):
+        raise RuntimeError("Class overlay does not identify the exact service, base and qualified Common")
+    for name, hashes in value["classes"].items():
+        if (not re.fullmatch(r"classes/com/app/dc/[A-Za-z0-9_$/]+\.class", name)
+                or set(hashes) != {"before", "after"}
+                or any(not re.fullmatch(r"[a-f0-9]{64}", digest) for digest in hashes.values())
+                or hashes["before"] == hashes["after"]):
+            raise RuntimeError("Class overlay must list only exact changed business class files")
+    return value
+
+
+def require_exact_class_changes(before, after, classes):
+    def inventory(lines):
+        result = {}
+        for line in lines:
+            match = re.fullmatch(r"([a-f0-9]{64})  ([^\r\n]+)", line)
+            if not match or match[2] in result:
+                raise RuntimeError("Ambiguous application image file inventory")
+            result[match[2]] = match[1]
+        return result
+    old, new = inventory(before), inventory(after)
+    if old.keys() != new.keys():
+        raise RuntimeError("Class overlay added or removed application or dependency files")
+    changed = {name for name in old if old[name] != new[name]}
+    if changed != classes.keys() or any(old[name] != row["before"] or new[name] != row["after"]
+                                          for name, row in classes.items()):
+        raise RuntimeError("Class overlay differs from the exact reviewed business class changes")
+
+
 def witness_wal_budget(path):
     # This is a generated Java properties file, not a shell env file: env_pairs
     # deliberately excludes dotted property names such as wal.maxBytes.
@@ -223,6 +261,8 @@ def main():
                         help="Allow only this fully qualified Common candidate in a Common-only image replacement")
     parser.add_argument("--previous-images", type=Path,
                         help="Fully qualified Common-only overlays currently running")
+    parser.add_argument("--reviewed-class-overlay", type=Path,
+                        help="Exact reviewed business class changes over the same qualified Common")
     parser.add_argument("--repair-return", type=Path,
                         help="Replace a known failed return after all partitions regained real strict replication")
     parser.add_argument("--common-wal-rotation-bytes", type=int,
@@ -308,6 +348,12 @@ def exercise(root, generation, kind, slot, args):
             raise RuntimeError("An already-started return only permits observation of the existing replacement")
     plan = json.loads((root / "common" / "config-hostready" / kind / slot / "voter-launch.json").read_text())
     flags, image = plan["flags"], plan["image"]
+    class_overlay = None
+    if args.reviewed_class_overlay:
+        if not qualified:
+            raise RuntimeError("A class overlay requires a complete exact Common qualification")
+        class_overlay = require_reviewed_class_overlay(
+            args.reviewed_class_overlay.resolve(strict=True), svc, image, common)
     allowed = {"--name", "--network", "--restart", "--label", "--memory", "--cpus", "-e", "-v", "--mount"}
     log_options = FRESH["DOCKER_LOG_OPTIONS"]
     log_flags = set(log_options[::2])
@@ -352,7 +398,12 @@ def exercise(root, generation, kind, slot, args):
                 raise RuntimeError("Common replacement changed the original application launch environment")
             if "lines" not in base_content:
                 base_content["lines"] = sorted(content_without_common(image))
-            if sorted(content_without_common(derived)) != base_content["lines"]:
+            derived_content = sorted(content_without_common(derived))
+            if class_overlay and derived == class_overlay["image"]:
+                if labels.get("dc.demo.reviewed.application.revision") != class_overlay["source_revision"]:
+                    raise RuntimeError("Class overlay source revision differs from the reviewed inventory")
+                require_exact_class_changes(base_content["lines"], derived_content, class_overlay["classes"])
+            elif derived_content != base_content["lines"]:
                 raise RuntimeError("Common replacement changed application or non-Common library bytes")
         application_patch = (labels.get(f"dc.demo.recovery.{kind}.application.sha256")
                              or (labels.get("dc.demo.recovery.callback.sha256", "") if kind == "order" else ""))
@@ -464,7 +515,11 @@ def exercise(root, generation, kind, slot, args):
               "survivor_id": survivor["Id"], "survivor_lease": survivor_lease,
               "replacement_image": replacement_image,
               "common_wal_rotation_bytes": args.common_wal_rotation_bytes}
+    if class_overlay:
+        record["reviewed_class_overlay"] = class_overlay
     if prior is not None:
+        if prior.get("reviewed_class_overlay") != class_overlay:
+            raise RuntimeError("Resume changed the original reviewed business class inventory")
         saved_initial = prior.get("initial", {})
         saved_local = prior.get("survivor_local", {})
         late_local = (not saved_local and not prior.get("replacement_id")

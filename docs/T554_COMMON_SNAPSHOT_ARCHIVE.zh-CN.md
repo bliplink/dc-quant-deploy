@@ -1,6 +1,6 @@
 # Common 主快照自动归档
 
-## 当前版本：Trade 双侧恢复通过，十租户真实成交恢复，Order A 更新中
+## 当前版本：四节点统一 Common，Order 接管连续性未过，分区索引优化待现场验证
 
 2026-12-04 21:38 当前结论：系统整体仍 **NO-GO**。十租户已经恢复报价和真实点价成交，Trade 双侧已完成原卷维护；Order A 正在逐台更新。长期历史容量和严格／异步持续 1,000 笔/秒、端到端 P99≤20 ms 均未验收。用户本轮明确不安排 Colima 全停及离线修盘，未清业务数据或建立平行业务环境。
 
@@ -9,6 +9,18 @@
 现役合格 Common 为 `ec83070`／`3ef4f7f29ff91b1baf4173c185636d774582ee21f48362a089b0b75ba5e940d8`。两套见证及 Trade A/B 已更新。Trade B 的受控更新及 A 的轮转配置更新都通过 256 分区严格双副本、Home 128/128、两侧各 512 项 WAL／快照哈希相等，以及十租户全故障窗口真实报价、IOC 和成交连续性检查。Trade B 接管／自动回主为 61.743／476.552 秒；Trade A 最后一轮为 58.030／440.243 秒。仍不满足低恢复时延要求，不将这些时间写成性能合格。
 
 Trade 两侧现已启用 256 MiB 自动轮转。21:33 进程内实读四个业务节点均为 256 角色、128 写分区、零恢复占用、零重启；Order A 当时仍是旧 `2ea538d6…`，Order B 为 `3ef4f7f2…`，Order 两侧轮转均为零。恢复真实成交并完成核账后，开始原卷 Order A 的 Common-only 更新及轮转配置；第一侧未完整通过前不更新另一侧。
+
+### 22:08 补充：Order A 完成，但完整十租户故障窗口仍 NO-GO
+
+原卷 Order A `ha-order-a-term-0sj0gbtd` 完成：新 A 加载 `3ef4f7f2…`、256 MiB 轮转，256 分区严格双副本及 Home 128/128，512 对 WAL／快照一致。四个业务节点现已统一相同 Common；B 的轮转仍为零。脚本接管阶段 119.585 秒、回主阶段 615.046 秒；TERM 请求到旧 A 退出另有约 20 秒，不能把阶段计时当作完整故障到恢复的端到端时间。
+
+单租户门禁通过不代表十租户通过。补核全窗口后，NBZVNQ 新报价最大间隔 123.279 秒、点价请求 127.805 秒，W4ET7O 点价请求 110.138 秒，YOB6J3 报价 101.505 秒；全部发生在旧 A 离线后的初始接管阶段，未放宽原 100 秒连续性门槛。保持此轮完整业务验收 **NO-GO**，未立即推进 B。恢复后独立三分钟十租户 RUNNING／400 报价／277 笔唯一成交、分录配对无异常，仅证明当前服务恢复。
+
+已准备 Order 分区索引优化 `3c775c5`，避免为单分区快照／替换遍历整台节点的全部去重记录。现役三份相关 class 与原基线 SHA 全部吻合；新补丁实际只变更两份 class，使用现役完整依赖的 11 项快照／保留／分区回归及 158 项方法／字段引用检查通过，原百万记录容量与内存验证保留。镜像 `d79ecf3905a07f109501bd7eeb041cf7ccff50cd9c7aeeb8a6ef5adda9947cd0` 保持所有其他业务类、Common、Shared、依赖及启动参数不变；**此时尚未部署，不能声称已解决接管停顿**。
+
+维护工具新增显式 `--reviewed-class-overlay` 清单，用于同一完整合格 Common 上的精确业务 class 补丁。必须核对服务、原镜像、目标镜像、Common SHA、源码 SHA，以及每一份变更文件的旧／新 SHA；额外文件、删除、依赖变更及未列明变更均拒绝。默认 Common-only 约束保持，原角色／物理 ACK／隔离／回主／一致性门禁不变。六项新检查及十三项原资格／轮转读取检查通过。Robot 修复已在原 release 分支快进为 `dd3b0de`，Root 候选将固定此实际源码，避免继续依赖错误镜像标签。
+
+证据：[Order A 原维护](/Users/kong/.opentradingcore/mac-demo-20261203-221530/ha-order-a-term-0sj0gbtd/evidence.json) · [全十租户失败原件](/Users/kong/.opentradingcore/t554-retention-20261204/order-a-v3-all-tenants-continuity.json) · [精确停顿窗口](/Users/kong/.opentradingcore/t554-retention-20261204/order-a-v3-continuity-gap-details.json) · [恢复后业务](/Users/kong/.opentradingcore/t554-retention-20261204/order-a-return-profile-2140/business-steady-three-minutes.json) · [分区索引现役兼容性](/Users/kong/.opentradingcore/t554-retention-20261204/order-runtime-linkage/result.json) · [精确镜像核对](/Users/kong/.opentradingcore/t554-retention-20261204/order-partition-index-qualified-image/build.json)。
 
 ### Robot 线上回归、错误与修正
 
