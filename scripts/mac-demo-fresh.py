@@ -641,6 +641,8 @@ def main():
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--common-wal-rotation-bytes", type=int,
                         help="Enable physically qualified Common WAL rotation on both fresh voters")
+    parser.add_argument("--order-idempotency-max-entries", type=int,
+                        help="Order node request-ID capacity; size for both sides after takeover and at least 24 hours")
     parser.add_argument("--verify-business", action="store_true", help="Verify the new Demo before releasing rollback")
     for kind in SERVICES:
         parser.add_argument(f"--{kind}-memory-mib", nargs=2, type=int, metavar=("HEAP", "CONTAINER"),
@@ -649,6 +651,9 @@ def main():
     parser.add_argument("--empty-reference", type=Path,
                         help="Protected image and launch reference captured from the retired local Demo")
     args = parser.parse_args()
+    if (args.order_idempotency_max_entries is not None
+            and not 1 <= args.order_idempotency_max_entries <= 2147483647):
+        parser.error("Order request-ID capacity must be a positive Java integer")
     memory_settings = {kind: getattr(args, f"{kind}_memory_mib") for kind in SERVICES}
     for kind, limits in memory_settings.items():
         if limits and not 0 < limits[0] < limits[1]:
@@ -836,6 +841,10 @@ def main():
             if f"/otc/{PREVIOUS}/{kind}" not in content:
                 raise RuntimeError(f"Template is missing the expected signed Common namespace: {source}")
             content = update_properties(content, common_replication_settings(kind, slot, phase))
+            if kind == "order" and args.order_idempotency_max_entries is not None:
+                content = update_properties(content, {
+                    "order.cluster.idempotency.maxTerminalEntries": args.order_idempotency_max_entries,
+                })
             if automatic_common:
                 content = update_properties(content, {
                     f"{kind}.common.control.zkUser": "t554-" + kind,

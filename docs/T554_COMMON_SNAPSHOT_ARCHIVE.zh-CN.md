@@ -2,6 +2,8 @@
 
 ## 退役累计提交索引与轮转预检修复（2026-12-04，完整资格检查中）
 
+完整候选已通过 340 项安全检查（另有三项既有外部历史跳过）、四项冷启动、四项在线 LOCAL 恢复、两项分区隔离、大历史和 24 项独立物理故障场景；最终 256 分区双向接管／再次崩溃仍在执行，尚未给候选整体 GO。冻结候选中的索引回收也已通过原字节审核，两侧各保留 1,057 字节和原双签，回收前后分别完成 1,086 次当前读取、187 次归档读取。[正式候选字节审核](/Users/kong/.opentradingcore/t554-retention-20261204/frozen-index-physical-byte-audit.json)。
+
 Common `041f133` 修复两处独立问题，尚未部署。第一处是轮转预检把单批最多 4,096 条误当成整轮 WAL 最多 4,096 条；现役只读抽查的 Order／Trade 分区已分别达到 81,023／33,141 条，继续增长到 256 MiB 时会被错误阻止轮转。修复保留完整双签、干净物理提交水位、8 GiB 原始字节预算和原有流式分批恢复，只解除错误的总条数限制，不扩大每批内存窗口。
 
 第二处是已退役的 V2 累计提交索引保留全部证书行。新路径先沿用原流程核验两侧退役证明、双签镜像、两个独立安装结果及两份完整 gzip WAL，再锁定本侧已关闭索引，完整验证原链，将同一最后累计证书的**原始双份 RSA 投票字节**保留为单条存储记录。只重置本地存储链前驱，不重签、不产生授权、不删除历史 WAL，不适用于旧 V1 独立序号证书。写入临时文件、落盘复验、再核对现任授权与目录／文件实体身份后原子替换；进程中断时原索引仍可读并可重试。
@@ -13,6 +15,14 @@ Common `041f133` 修复两处独立问题，尚未部署。第一处是轮转预
 **仍未完成：** Trade 至少 24 小时回执保留与确定性过期拒绝、未完成／跨服务引用保护，以及 gzip 历史的最终检查点删除。本次缩减每个退役 Epoch 的索引，不代表 Epoch 数量或总历史已封顶，也不代表 1,000 TPS／客户端端到端 P99 ≤20 ms 达标。
 
 证据：[真实双节点定向日志](/Users/kong/.opentradingcore/t554-retention-20261204/index-native-after.log) · [原字节复核](/Users/kong/.opentradingcore/t554-retention-20261204/index-native-after-byte-audit.json) · [完整资格进度](/Users/kong/.opentradingcore/t554-retention-20261204/retired-index-candidate/qualification/state.json) · [现役业务窗口](/Users/kong/.opentradingcore/t554-retention-20261204/business-during.json)。
+
+### 十租户请求号容量检查
+
+只读实读现役 Order A／B：配置上限均为 200,000，保留期均为 86,400,000 ms，当前分别保留 168,106／70,832 条。接管后必须容纳双方恢复的数据，不能仅按当前各自主分区估算内存／受理上限。当前仍在成交；此结果暴露持续运行及接管的容量风险，不是已经发生资金差异。新的配置尚未应用。
+
+从现役镜像只读导出原 classes／lib，离线使用同一 `OrderClientIdempotencyRegistry`、快照类型及 WireFormat 验证：十个分区合计 1,000,000 条、年龄 23 小时，无提前到期／淘汰；旧 200,000 上限在恢复到 300,000 条后明确拒绝，新 1,000,000 上限允许继续。每分区 100,000 条的原快照为 39,700,228 字节，压缩约 8.72 MB，两次完整解码还原保持全部请求身份与指纹。测试使用不重复的 SHA256 请求指纹及不同订单编号，未用重复字符串夸大压缩收益。最大堆 1,280 MiB、保留堆约 785 MB，进程峰值 RSS 约 1.53 GB；现役 Order 配置为堆 1,792 MiB／容器 2,816 MiB。这是指定十分区模型的离线容量检查，不能代替全业务内存、单热点分区或吞吐量验收。
+
+容量检查源码纳入 `tests/fixtures/order-retention-capacity/OrderTenTenantRetentionCapacityCheck.java`，绑定的三个原生产类 SHA 及运行结果保留于 [离线容量证据](/Users/kong/.opentradingcore/t554-retention-20261204/order-capacity-offline/capacity-1m-1280m.log)。`mac-demo-fresh.py` 新增显式参数 `--order-idempotency-max-entries 1000000`，写入 Order A／B 的各阶段配置，避免重建时遗漏已审核容量；未指定时继续沿用模板。当前十租户本机配置应与 `--order-memory-mib 1792 2816` 一起使用，仍保留至少 24 小时和原有过期提交规则。原模拟盘的容量修正将随受控维护进行，不能把离线检查写成已部署。
 
 
 ## 重建后过夜实检（2026-12-04 06:48）
