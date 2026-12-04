@@ -1,6 +1,24 @@
 # Common 主快照自动归档
 
-## 当前候选：有界清单解析复用，完整资格重新执行中
+## 当前版本：Mac P0 通过，原卷 Order B 回主通过，Trade A 更新中
+
+2026-12-04 19:13，Common `ec83070`／`3ef4f7f29ff91b1baf4173c185636d774582ee21f48362a089b0b75ba5e940d8` 在 Mac 完整资格通过。25 项 Native 全部通过；混合中断返回、正常双向 SIGKILL、第三次崩溃、重复回主、256 对 WAL／快照、历史坐标读取及实际 WAL 回收全部通过。原 368 项安全检查及前置结果按相同 JAR／原日志哈希绑定，另三项既有外部历史跳过；新测试编译和八项探针结果检查重新执行。正常独立演练接管 65,705／64,231 ms，回主 191,723／183,773 ms；十五秒租约及原阶段时限保留，恢复速度仍未达标。
+
+两套见证已受控更新为该 JAR。原卷 Order B 维修已完成：A 接管全部分区约 316.978 秒，新 B 返回及自动回主约 769.167 秒；256 分区严格双副本、Home 128/128，双方各 512 项 WAL／快照哈希相等。进程内实读两侧均为 256 角色、128 写分区、零恢复占用，期间均无重启。Order A 仍为旧 `2ea538d6…`，两侧轮转阈值当前为零，不能报告全量更新、自动 WAL 回收或完整业务验收通过。
+
+19:31:57 内核因虚拟机全局内存耗尽杀掉旧版 Trade B，Docker 自动重启一次；这不是手工维护成功。当时 16 GiB VM 仅约 108 MiB 可用，原 3 GiB 交换空间已用满。未停 Colima、未修文件系统或清数据；在新文件增加临时 4 GiB 交换空间，未改 fstab。随后 Trade A/B 重新核实各 256 角色、128 写分区、零恢复占用，才继续维护。交换空间只用于降低再次被杀风险，不能算性能方案；仍有较重换页，需治理内存和分配峰值。
+
+现场十租户曾在八至十个健康 Robot 间波动，撤单释放报 `ORDER_COMMON_CANCEL_TRADE_RELEASE_NOT_CERTIFIED`／`TRADE_PREPARED_BUSINESS_COMMIT_FAILED`。此前对两个系统自有报价做过正常认证撤单，不能宣称全程无人干预。Order B 回主后一次五分钟只读检查为十个 Robot／400 报价、十租户 205 笔唯一 IOC 成交、资金分录配对零异常，仅为 `PASS_LIVE_BUSINESS_NOT_HA`。鉴于旧 Trade 的自动轮转和刚发生的 OOM，顺序调整为先更新 Trade A：原 B 88.049 秒接管 256 分区，已核到 BYY7MK 在 LOCAL 期间仍有真实报价、IOC 与带单副本风险标记的落盘成交。新 A 使用已合格 `3ef4f7f2…` 原卷追平，19:51 回主进度 168/256；通过完整物理与业务门禁后才允许更新 B。
+
+GitHub run `47318477555` 为 **NO-GO**：交易内核的 25 项物理场景中，`coldIncompleteInstallFencesOnlyItsPhysicalReplica` 未等到 `a-unaffected-strict-ack`；失败探针在进入编码前仍未取得 P002 的当前可写授权。该 Linux 失败原件已下载解密至私有证据目录，未修改原结论。相同 Mac JAR／测试 class／断言／时限的三次定向复现通过，仅作诊断，不能替代 Linux 完整门禁或报告问题已修。
+
+另已实现尚未部署的 Common 优化 `5feacd0`：返回副本复用原 WAL 的 64 条／4 MiB 有界批量写入，完整落盘、准确头哈希及原始成员签名核验后才签发自身回执；不增加恢复协议或放宽 ACK／隔离。34 项带原测试密钥的检查全通过，含完整未 force 帧重开、跨数量／字节边界、重复安装及坏尾拒绝。额外检查发现既有单测按第三次清单读取注入“物理关闭后故障”，原合格 JAR 与新代码均复现注入过早；`ae0f64a` 改为实际 WAL 文件锁释放后才注入，保留原物理关闭与签名拒绝断言。相同私有磁盘探针安装 8,192 条的原路径为 206.144／224.578 ms，新路径 41.583／67.756 ms，双方文件和签名一致；这是微基准，不是业务 TPS/P99。新冻结 JAR `2ea32eb9e9295749d838780dfbb39193d94d4b443c5ab7132a21ba28b76e4894` 正从头执行全部独立资格，完成前不得部署。
+
+系统整体仍未验收：四个业务节点尚未统一，长期历史容量限额、业务滚动完整门禁，以及严格／异步持续 1,000 笔/秒、端到端 P99≤20 ms 均未通过。用户本轮要求保持服务运行；Colima 离线修盘仍后置。
+
+证据：[Mac 完整资格](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-warn-candidate/qualification/state.json) · [Order B 物理回主](/Users/kong/.opentradingcore/mac-demo-20261203-221530/ha-order-b-term-t_ts7hji/evidence.json) · [Trade A 维护](/Users/kong/.opentradingcore/mac-demo-20261203-221530/ha-trade-a-term-nzr2itrl/evidence.json) · [OOM 与自动重启](/Users/kong/.opentradingcore/t554-retention-20261204/trade-b-automatic-restart-observed.json) · [临时内存保护](/Users/kong/.opentradingcore/t554-retention-20261204/temporary-memory-safety-swap.json) · [十租户业务快照](/Users/kong/.opentradingcore/t554-retention-20261204/business-after-order-b-new-common.json) · [Linux 原始诊断](/Users/kong/.opentradingcore/t554-retention-20261204/github-00c18cc-diagnostics) · [新优化检查摘要](/Users/kong/.opentradingcore/t554-retention-20261204/local-catchup-batch-validation-summary.json) · [新完整资格](/Users/kong/.opentradingcore/t554-retention-20261204/bounded-local-catchup-candidate/qualification/state.json)。
+
+### 此前候选形成和资格检查记录
 
 Common `c4d76553fb431011443a51512aa9c88817cde6f9` 只优化纯文本清单解析：保留原单份快速命中，增加最多十六份已通过完整规范格式核对的不可变结果，按完整字符串比较、淘汰旧项；标识符按原 `[A-Za-z0-9_.-]{1,96}` 做等价 ASCII 扫描，减少临时正则对象。该缓存不保存任何租约、签名、证明结论或授权，原会话、Watch、版本、物理证明和 ACK 检查不变。未调整十五秒租约、旧主隔离、恢复时序或完整用例时限。
 
