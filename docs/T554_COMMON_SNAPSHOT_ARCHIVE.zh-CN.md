@@ -1,24 +1,54 @@
 # Common 主快照自动归档
 
-## 当前候选：每个已核验分区独立唤醒，完整资格仍在执行
+## 当前候选：分区唤醒回归通过，完整回主超时，禁止部署
 
-进一步增加了“一份物理证明已成功、同批另一份仍被挂起”的固定顺序用例。`a01ff06`／`0036ab88…` 仍只在整个 Future 结束后通知控制线程，已核验的分区未能在 1.5 秒内进入原授权批次。该候选的独立完整测试于 16:18 被明确终止并保留 NO-GO／中断原因，未执行其剩余门禁，不写作完整物理测试失败或通过；十租户业务进程没有停止。
+17:25，`f216ce7`／`d048f4cd…` 的正常完整 Home 场景未能在原 660 秒内达到 `a-bound-home-strict`，已明确失败。原测试终态清单为 251 严格 READY、194 个 READY 分区在原 Home；P066–P070 停在 E5 RECOVERING，两侧及见证仍存活。截止前最后一份只读观察为 249 严格 READY／192 Home，与稍后保留的终态清单分别记录，不能把关闭过程中的后续进展追认为按时通过。此前通过的中断返回、独立分区唤醒和 WAL 回收场景均保留，但不能替代本次完整失败。Native 其余用例继续完成收集，协调器尚未收束；不构建、不部署该候选。
+
+正在对同一冻结 JAR、原完整 Home 用例做有限 JFR 诊断，保留原断言和时限，采样对象仅为独立 Common 测试 JVM。源码复核同时发现恢复调度仍将部分 Home 发起排在整批 LOCAL rearm 之后；这是待验证的串行阶段线索，不视为完整根因，也未据此直接改恢复规则。没有更换或停止现役业务进程。
+
+证据：[原完整 Home 失败摘要](/Users/kong/.opentradingcore/t554-retention-20261204/partition-proof-wake-home-failure-summary.json) · [原 Home 日志](/Users/kong/.opentradingcore/t554-retention-20261204/partition-proof-wake-physical/home-faults.log) · [有限采样诊断状态](/Users/kong/.opentradingcore/t554-retention-20261204/recovery-full-home-profile/state.json)。
+
+进一步增加了控制层单元用例，模拟“一份证明已通过、同批另一份仍被挂起”的固定顺序。`a01ff06`／`0036ab88…` 仍只在整个 Future 结束后通知控制线程，已核验的分区未能在 1.5 秒内进入原授权批次。该候选的独立完整测试于 16:18 被明确终止并保留 NO-GO／中断原因，未执行其剩余门禁，不写作完整物理测试失败或通过；十租户业务进程没有停止。
 
 Common `f216ce7` 改为每个分区的原签名核验成功、正向缓存实际接收该证明后，就调用原合并控制唤醒；不等待同批其他分区。原控制线程完成原授权批次安装后，即使清单 generation 未变，只要已认证的 READY 分区数发生变化，也通知原恢复线程继续。两处都是调度提示：尚未核验的分区继续被排除，失败／过期 Watch／断开的旧会话不能触发授权，全部物理 ACK、签名、Epoch、隔离与 15 秒租约规则保持原样。
 
-35 项相关检查通过。随后将异步测试的等待条件收紧为同时观察“原授权已安装”和“恢复线程已收到提示”，避免测试线程抢在提示执行前读计数；最终控制层 24 项重新执行全部通过。同一份最终编译测试 class 在三个 JAR 上对照：无完成通知版本失败三项，整批完成通知版本仅在新独立推进场景失败，新分区通知版本四项全部通过；拒绝证明不产生立即重试循环。新完整安全清单也纳入该控制层测试类。
+35 项相关检查通过。随后将异步测试的等待条件收紧为同时观察“原授权已安装”和“恢复唤醒回调已执行”，避免测试线程抢在提示执行前读计数；最终控制层 24 项重新执行全部通过。同一份最终编译测试 class 在三个 JAR 上对照：无完成通知版本失败三项，整批完成通知版本仅在新独立推进场景失败，新分区通知版本四项全部通过；拒绝证明不产生立即重试循环。新完整安全清单也纳入该控制层测试类。
 
-最终冻结 JAR 为 `d048f4cd22f3a149735a53a0498d8b6952156cdceaaa807d80b1f712e4231fcc`，新资格目录 `partition-proof-wake-candidate` 从头执行全部检查，不复用不同 JAR 的资格。旧业务镜像继续运行，尚未构建或部署新的 Common-only 业务替换镜像。此前 `0036ab88…` 的中断返回定向场景已通过，但耗时约八分十六秒，不能据局部唤醒测试宣称完整恢复已变快；`d048f4cd…` 的实际恢复时间和完整结果仍待测。
+最终冻结 JAR 为 `d048f4cd22f3a149735a53a0498d8b6952156cdceaaa807d80b1f712e4231fcc`，新资格目录 `partition-proof-wake-candidate` 从头执行全部检查，不复用不同 JAR 的资格。旧业务镜像继续运行，尚未构建或部署新的 Common-only 业务替换镜像。此前 `0036ab88…` 的中断返回定向场景已通过，但耗时约八分十六秒，不能据局部唤醒测试宣称完整恢复已变快；`d048f4cd…` 的定向及完整门禁阶段结果见下文，完整资格尚未终结。
 
 16:02 只读磁盘观察：四节点原始业务 WAL 约 10.4 GiB，累计提交索引约 4.1 GiB；最大旧轮原始 WAL 为 284,033,361 字节，超过 256 MiB。存在快照／其他 gzip 文件及少量压缩 WAL，不等于活跃大分区和全部历史已实现长期限容。本轮继续保留业务数据，禁止用手工删除代替 Common 回收验收。
 
 证据：[整批通知缺口原回归](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-partial-progress-red.log) · [旧独立测试终止记录](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-wake-superseded-private-qualification.json) · [35 项检查](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-partition-progress-targeted-tests.log) · [最终控制层 24 项](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-partition-progress-reviewed-control-tests.log) · [同 class 三版本对照](/Users/kong/.opentradingcore/t554-retention-20261204/partition-proof-completion-final-same-class/comparison.json) · [当前完整资格](/Users/kong/.opentradingcore/t554-retention-20261204/partition-proof-wake-candidate/qualification/state.json) · [当前中断返回定向验证](/Users/kong/.opentradingcore/t554-retention-20261204/partition-proof-wake-interrupted-home/state.json) · [现役磁盘观察](/Users/kong/.opentradingcore/t554-retention-20261204/live-storage-during-proof-wake-qualification.json)。
 
+### 当前候选定向通过与原版本性能基线
+
+`d048f4cd…` 的原中断返回定向场景通过，256 Home、256 对 WAL 和快照一致；完整用例从 16:26:50 至 16:38:57，约十二分七秒，保留原分阶段时限。只读控制观察同样记录到 256 严格 READY／256 Home；控制观察不是物理验收。该段用例包含初始化和返回节点再次中断，不能用总耗时直接当作某一次接管延迟，也不能和不同中断起点的八分钟用例直接比较。恢复仍为分钟级，尚无速度达标结论。完整资格已通过 366 项安全检查，另三项既有外部历史跳过；剩余完整物理门禁继续执行。
+
+16:37 的一分钟 JFR 采样针对现役原版本：Order 仍为 `2ea538d6…`，Trade 为 `b7b33c83…`，没有施加额外报单压力。四个 JVM 都使用 G1；Order 最大堆各 1.75 GiB、容器各 2.75 GiB，Trade 最大堆各 3 GiB、容器各 4 GiB，各容器 CPU 上限 4 核。G1 暂停结果分别为：Order A 37 次／累计 4,175.99 ms／最长 247.89 ms，Order B 20 次／1,721.69 ms／134.43 ms，Trade A 25 次／4,090.73 ms／417.91 ms，Trade B 21 次／2,665.47 ms／327.59 ms。该观察足以说明当前负载仍有明显长尾来源，不是吞吐量或端到端 P99 的验收。
+
+采样同时观察到 Trade 分区锁竞争，单次最长约 5.9 秒；调用栈包含镜像捕获、回执索引解码和结算证明标识构造。Order A 的执行采样中近期回报去重缓存的线性扫描也占据明显位置。以上是定位线索，不能仅凭采样把整个等待时间归因于某一个锁持有者。Java 文件 I/O 事件会包含运行时暂停及可能重叠的线程时间，未将累计时间当作物理 fsync 服务时间。现役数据、日志已经映射至 Docker 卷；后续优先核对镜像构建的分配与锁占用、缓存扫描及真实 ACK 等待，再决定资源或代码调整，不盲目扩大堆，也不在本轮重启 Colima。
+
+证据：[当前候选定向结果](/Users/kong/.opentradingcore/t554-retention-20261204/partition-proof-wake-interrupted-home/state.json) · [只读分阶段控制观察](/Users/kong/.opentradingcore/t554-retention-20261204/partition-proof-wake-observer/observer-1.jsonl) · [原版本采样版本与时间](/Users/kong/.opentradingcore/t554-retention-20261204/baseline-business-perf-before-f216-deploy/recordings.json) · [GC 与资源上限](/Users/kong/.opentradingcore/t554-retention-20261204/baseline-business-perf-before-f216-deploy/gc-resource-summary.json) · [采样栈摘要](/Users/kong/.opentradingcore/t554-retention-20261204/baseline-business-perf-before-f216-deploy/metadata-summary.json)。
+
+### 17:14 进度：完整物理门禁未终结，十租户持续成交
+
+本轮完整门禁的中断返回场景已产生原物理通过标记：256 Home、256 对 WAL 和快照一致，原签名阶段自动续接。Native 场景已通过连续轮换、原始 WAL 回收期间的正式 Registry 历史读取、累计索引压缩后两侧冷重放和新双副本提交；其余场景及正常双向 Home 门禁仍执行中，不能据部分标记提前构建或部署。观察器仅只读独立物理测试的私有命名空间，不修改现役租约或清单。
+
+现役只读业务复查为 `PASS_LIVE_BUSINESS_NOT_HA`：十个 Robot、400 笔报价、五分钟 785 笔唯一成交，十租户均有成交，资金分录配对异常为零。17:10:56 快照归档服务成功退出；Docker 数据盘剩余约 110 GiB。以上均不替代 HA、长期回收及性能验收。用户已明确本轮不停机，文件系统离线维护未执行。
+
+17:19:59 再核对进程内真实授权：四节点各 256 个有效角色，零恢复占用，容器重启计数均零。Trade 两侧各 128 写角色；Order 仍为 A 212／B 44，未回到 Home 128／128，不能报告集群完成。加载的 Common 字节与此前记录相同；Order A 轮换仍为零，其他三节点仍为 256 MiB。Order B 身份与原失败恢复记录一致，下一步仍须在新完整 P0 通过后先修复 B，不能以当前可成交替代回主验收。
+
+同一 Order B 数据卷仅用新临时文件进行小样本落盘基线，完成后删除探针文件，未修改业务文件。100 次 4 KiB 追加并 `force(true)` 的中位数为 1.982 ms、样本 P99 为 4.610 ms；该结果只说明基础落盘耗时，不能作为交易 P99 或磁盘长期尾延迟保证。现役 Common 的 WAL 和累计提交流均保留原 `force(true)`。另一组 `force(false)` 因顺序与背景负载不同，不作两种模式的优劣推断。
+
+继续解析同一份既有 JFR，未增加现役录制或报单压力：最长 5,915 ms 的分区锁等待来自撤单释放预占路径；事件记录的前一持有线程，在该等待区间的多次 CPU 样本位于 `TradeExecutionReceiptIndex.scan/decode → ExecutionDeduplicator.snapshot → TradeBusinessSnapshotCapture.captureDomain` 和镜像编码。另一段 548 ms 等待的前一持有线程样本位于镜像封存、校验、发布指针。源码也显示 Trade 外层业务锁包住完整镜像捕获和封存调用，Common 内层提交屏障覆盖捕获、编码、写盘及物理头复核。该关联支持优先缩短镜像路径的临界区和对象分配，不能把采样的前一持有者当作整段持续占锁证明；同分区增加请求线程不能绕过这两层串行边界。当前冻结候选未加入快照接口或业务改造，后续须保持不可变镜像与认证水位一致再独立验证。
+
+证据：[本轮完整物理日志](/Users/kong/.opentradingcore/t554-retention-20261204/partition-proof-wake-physical) · [17:14 十租户只读业务](/Users/kong/.opentradingcore/t554-retention-20261204/business-progress-1714.json) · [同数据卷落盘基线](/Users/kong/.opentradingcore/t554-retention-20261204/data-volume-fsync-baseline/result.json) · [前一持有线程的采样关联](/Users/kong/.opentradingcore/t554-retention-20261204/baseline-business-perf-before-f216-deploy/trade-a-lock-owners.txt)。
+
 ## 前一候选：后台证明整批完成后唤醒原控制线程，未取得完整 P0
 
 Common `a01ff06` 修复另一处独立调度缺口：异步物理证明完成后，原控制线程没有得到通知，必须等待定时续租才能将新分区加入原认证批次。现在仅在核验成功／分区正向证明取得进展后，于 Future 完成时调用已有合并 `wake()`；仍由原续租流程重新检查完整证明、会话、Watch、Epoch 与租约，再安装授权。失败、取消、旧会话及过期 Watch 不触发立即重试。没有新线程、计时器、证书、恢复协议，也没有修改物理 ACK 或 15 秒租约。
 
-定向对照使用完全相同的已冻结测试 class：设定十秒周期，释放真实测试证明后，旧 `b4bb039f…` 在 1.5 秒内仍缺少新授权，两种原控制路径均失败；新版本两种路径均及时完成。另检验拒绝的证明不会生成立即重试循环，保持该分区不可用和其他分区可用。34 项相关检查通过，零失败、零跳过。最终冻结 JAR 为 `0036ab8874a88bb1345bb17fce5382b0be67f820f736d2f8b6c328c04d9905a9`，与已审阅编译类核对；正在从头执行完整资格和原中断返回的定向物理复测，**未部署现役**。局部唤醒测试不能代替整套恢复速度或交易 P99。
+定向对照使用完全相同的已冻结测试 class：设定十秒周期，释放被挂起的测试核验回调后，旧 `b4bb039f…` 在 1.5 秒内仍缺少新授权，两种原控制路径均失败；新版本两种路径均及时完成。另检验拒绝的证明不会生成立即重试循环，保持该分区不可用和其他分区可用。34 项相关检查通过，零失败、零跳过。最终冻结 JAR 为 `0036ab8874a88bb1345bb17fce5382b0be67f820f736d2f8b6c328c04d9905a9`，与已审阅编译类核对；正在从头执行完整资格和原中断返回的定向物理复测，**未部署现役**。局部唤醒测试不能代替整套恢复速度或交易 P99。
 
 此前索引回收场景的间歇失败另有测试预期值问题：失败现场的异常录制在 15 秒内捕获 278 次旧测试重新打开已回收原始 WAL；此前同一个业务循环已通过正式 Registry 读出压缩历史。轮转测试现在在原 E2 严格 ACK 的 after-commit apply 后保存原已确认业务镜像，保留 B 对原双份 WAL／签名的独立审计、旧原件的捕获与两侧比较，以及回主后的新 quorum 提交和双方冷重启。新增确定顺序用例先做两次真实当前历史读取，再等双方实际回收原 WAL，最后才发起 Home 业务探针。相同产品 JAR、相同时限下，旧预期读取失败，修正后全部检查通过。第一次编写该延迟用例时漏掉回收前读取计数，绿色预期变体也失败；原失败保留，补上真实读取后才得到有效红／绿对照，没有伪造计数或删掉断言。
 
