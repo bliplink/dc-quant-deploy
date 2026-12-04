@@ -12,6 +12,20 @@ Common `c4d76553fb431011443a51512aa9c88817cde6f9` 只优化纯文本清单解析
 
 证据：[原始解析回归失败](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-optimization/original-parser-red.log) · [50 项定向检查](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-optimization/optimized-parser-targeted-tests.log) · [同探针对照](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-optimization/final-comparison.json) · [两场景同 JVM 验证](/Users/kong/.opentradingcore/t554-retention-20261204/fixture-evidence-isolation-pair/state.json) · [两份物理证据核对](/Users/kong/.opentradingcore/t554-retention-20261204/fixture-evidence-isolation-pair/physical-evidence-verification.json) · [新完整资格](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-candidate/qualification/state.json)。
 
+### 展开恢复采样：区分清单解析与 ZooKeeper DEBUG 格式化
+
+进一步展开原 `d048f4cd…` 诊断的完整调用栈，不能把所有正则和字符串复制样本都算到清单解析：主要热点实际还包含 `ClientCnxn.Packet.toString → String.replaceAll`、`GetDataResponse.toString → CsvOutputArchive → Utils.toCSVBuffer`。同一冻结测试 classpath 的独立日志核对为根级 DEBUG、零输出器、ZooKeeper DEBUG 开启，即使没有输出，仍可支付大量数据包字符串构造成本。该结果不证明现役 Order／Trade 使用相同日志配置；现役镜像捕获持锁和长 GC 暂停证据仍有效。
+
+原 JAR／原完整 Home 场景的有限采样诊断于 17:59 完成，通过双向 SIGKILL、256 对 WAL 和快照、第三次崩溃和重复回主：接管 111,608／146,825 ms，回主 633,284／300,471 ms。该诊断不是正式资格，原完整门禁的超时与 NO-GO 保留；它说明同一版本完成时间对并发负载敏感，不能宣称稳定达标。新 `3ef4f7f…` 正式资格已通过 368 项安全检查（另三项原有外部历史跳过），仍按原日志配置和原时限继续。
+
+同一旧 JAR、同一原用例和时限的有限对照已完整通过，仅为私有演练 JVM 显式配置 WARN 和控制台输出器，保留 Common 原直接错误诊断及所有断言。包含第三次崩溃、重复回主和跨 Epoch 历史读取，总耗时 965.079 秒；原诊断为 1,753.088 秒。双向接管分别 116,006／69,514 ms，回主 193,584／215,159 ms。原、新两次后台负载不同，不能据单次样本换算成生产性能提升比例；两侧 256 对 WAL／快照一致。没有修改正式资格环境或现役日志级别。
+
+一分钟 Java 执行样本中，原 A/B 分别 741/1,003、572/873 条包含 ZooKeeper 数据包格式化，WARN 对照两侧均为零；清单解析仍分别有 162/315、168/319 条样本，因此日志与纯解析是两个独立开销。Common `ec83070` 仅添加测试资源中的显式 WARN 控制台配置，50 项控制／调度检查重新通过；生产库 JAR 及应用日志配置不变。本轮正式资格仍使用冻结的 `c4d7655` 测试配置，18:19 全部十五项前置阶段通过后开始 25 项 Native 和完整 Home，不据诊断覆盖原 NO-GO。
+
+GitHub 构建 `47298823474` 的加密诊断也确认 Native 25 项中仅延迟探针发生同一证据目录冲突，尚未进入后续 Home／镜像构建。当前发布提交 `9f650c0` 已包含目录分离和双份物理证据读取修正；候选构建仍须完成，不把其他组件构建成功称为交易核心通过。
+
+证据：[完整热点栈](/Users/kong/.opentradingcore/t554-retention-20261204/recovery-full-home-profile/survivor-hot-stacks.tsv) · [原日志配置](/Users/kong/.opentradingcore/t554-retention-20261204/recovery-full-home-profile/original-classpath-logging.txt) · [原时限完整诊断](/Users/kong/.opentradingcore/t554-retention-20261204/recovery-full-home-profile/state.json) · [日志唯一变量对照](/Users/kong/.opentradingcore/t554-retention-20261204/recovery-warn-logging-comparison/state.json) · [样本归因对照](/Users/kong/.opentradingcore/t554-retention-20261204/recovery-warn-logging-comparison/sample-comparison.json) · [WARN 配置 50 项检查](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-optimization/warn-fixture-targeted-tests.log)。
+
 ## 前一候选：分区唤醒回归通过，完整回主超时，禁止部署
 
 17:25，`f216ce7`／`d048f4cd…` 的正常完整 Home 场景未能在原 660 秒内达到 `a-bound-home-strict`，已明确失败。原测试终态清单为 251 严格 READY、194 个 READY 分区在原 Home；P066–P070 停在 E5 RECOVERING，两侧及见证仍存活。截止前最后一份只读观察为 249 严格 READY／192 Home，与稍后保留的终态清单分别记录，不能把关闭过程中的后续进展追认为按时通过。此前通过的中断返回、独立分区唤醒和 WAL 回收场景均保留，但不能替代本次完整失败。17:43:20 协调器收束为 NO-GO，Native 25 项中另有一项证据保存冲突，修正与独立验证见上；不构建、不部署该候选。
