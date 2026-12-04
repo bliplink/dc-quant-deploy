@@ -3,11 +3,29 @@
 ## 当前版本：四节点轮转已开启，十租户恢复；完整故障连续性与历史容量仍未过
 
 
+### 12 月 5 日 01:40：十租户已恢复，维护后核账通过，长期门禁仍 NO-GO
+
+Trade A/B 已逐台部署同一业务索引镜像 `11a27117…`，原 Common `3ef4f7f2…`、Shared 和其余业务字节保持不变。两轮均完成 256 分区严格 Home 及两侧物理 WAL／镜像比对。A 的接管／回主阶段为 143.352／606.160 秒；B 为 97.868／536.181 秒，TERM 停进程另有等待。两轮 Robot 均暂停，所以这些结果只证明原卷物理恢复，不替代十租户故障连续性或交易性能验收。
+
+A 完成后先核对四节点真实角色及完整账本，通过后才更新 B。B 完成后同样通过四节点各 256 角色／128 写分区、零恢复占用，以及 22 余额、22 持仓、十水位、1,358,966 个前驱链接，才于 00:57:17 启动原 Robot 容器。容器 ID、镜像、账户和业务数据保留，报价暂停约 39 分钟。恢复后三分钟十 Robot RUNNING、400 报价、471 笔唯一成交、十租户均有成交与分录，配对零异常。耗时仍长，不宣告长期稳定或高性能达标。
+
+恢复报单后的全量核账曾多次超过原 120 秒取证期限，原记录均按 NO-GO 保留。分阶段实测：事件范围扫描约 50 秒、前驱链约 36 秒；两者访问包含大 payload 的事件聚簇行，余额／持仓核对尚未结束就超时。在线以 INPLACE／LOCK=NONE、单线程增加 `idx_trade_projection_audit_cursor(partition_id,source_epoch,journal_seq,previous_epoch,previous_seq)`，约 69 秒完成，未停服务或修改账本记录。优化器仍会挑选旧聚簇索引，因此仅对全量核验的三处事件扫描显式指定覆盖索引；所有范围、前驱链、游标、余额、持仓条件和 120 秒时限保持。最终约 48.068 秒完成，全量核对 22 余额、22 持仓、十水位及 1,471,804 个前驱链接，无差异。这是核账扫描性能，不是交易 TPS／P99。
+
+Projection `9f5d16d` 已将覆盖索引及现役已有的时间／近期类型索引纳入新建表和幂等在线迁移，52 项原有回归通过。当前库索引已生效，现役 Projection 进程保持运行。Trade 业务索引 `6bd8032` 的新镜像只变更一个 class，13 项真实镜像回归与约 96 MiB 堆的 105 万成交回执＋105 万终态容量检查通过，未改变去重保留期。
+
+Linux 重启用例不再假定“整台 A 重启后 P001 必须永远保持 Epoch 2”：重启前仍检查单分区故障未动 P001；重启后必须读回原提交前缀、取得真实严格双副本新 ACK、核对业务状态，再退出两个测试进程后独立核验磁盘证书和 WAL。首次补充测试错误地独占打开活动 WAL，原失败保留；修正核验顺序后在候选 `8d329933…` 及现役精确 JAR `3ef4f7f2…` 都通过。本机两次都走 P001 Epoch 2，原 Linux Epoch 4 的现场仍需 CI 验证，不将其称为已定位的数据损坏或重复成交。
+
+发布 Common 引用使用测试回移 `0f0a6f7`：仅改 Native 测试，819 份生产 class 与现役合格 JAR 逐字节相同。高级开发分支 `3fee50b` 的检查点／直接 census 改造仍未完整通过全部门禁，未集成到现役或本次发布引用。候选构建仍须完整 CI 通过，未正式发布。
+
+快照归档 timer 持续运行；严格历史已见实际 raw WAL 回收，但初始 E2／LOCAL 历史和压缩历史总量仍未完成安全回收接线。严格／异步持续 1,000 笔/秒、端到端 P99≤20 ms、完整十租户故障连续性与长期稳定性仍未验收。保留全部 NO-GO，不新增现役故障、不重启 Colima、不删现役 WAL。
+
+证据：[A 维护](/Users/kong/.opentradingcore/mac-demo-20261203-221530/ha-trade-a-term-6l51wx2_/evidence.json) · [B 维护](/Users/kong/.opentradingcore/mac-demo-20261203-221530/ha-trade-b-term-4zqb9_6b/evidence.json) · [B 后角色](/Users/kong/.opentradingcore/t554-retention-20261204/trade-index-after-b-roles/result.json) · [三分钟业务](/Users/kong/.opentradingcore/t554-retention-20261204/trade-index-range-clear/business-after-robot-resume-three-minutes.json) · [全量核账与耗时](/Users/kong/.opentradingcore/t554-retention-20261204/projection-event-covering-index/financial-covering-timing.json) · [原查询超时阶段](/Users/kong/.opentradingcore/t554-retention-20261204/active-financial-query-stage-timing/result.json) · [在线索引](/Users/kong/.opentradingcore/t554-retention-20261204/projection-event-covering-index/state.json) · [测试回移及生产字节比对](/Users/kong/.opentradingcore/t554-retention-20261204/restarted-unaffected-3ef-backport/commit.json)。
+
 ### 12 月 5 日 00:02 新故障：Trade 恢复拖慢业务，当前重新 NO-GO
 
 00:02 真实业务复核失败：十租户仅三个 Robot 保持活跃，120 报价，最近一分钟仅两个租户有实际成交；随后状态波动到五个活跃，不能继续引用 23:45 的十租户通过结果。四个业务容器没有退出、重启或新 OOM。进程内核对 Order 两侧仍为 256 角色／128 写分区；Trade A 为 250 角色／124 写分区，B 为 252／126，P009、P126 写入已隔离，P086、P100、P116、P189 正在恢复，原资金与 ACK 校验继续拒绝不安全写入。
 
-Trade 两侧各有四个 Home 恢复在途。现场线程栈证明 A 正在为恢复再次扫描原严格 WAL，B 在既有业务恢复应用中逐条清理租户的 RocksDB 临时去重索引；单次维护 tick 持续数分钟。部分查询还在一个分区缺席时拒绝整份 census，扩大业务影响。VM 7 GiB swap 全满、可用内存约 2.5 GiB，CPU 压力偏高；尚不将资源压力认定为唯一原因。
+Trade 两侧各有四个 Home 恢复在途。现场线程栈证明 A 正在为恢复再次扫描原严格 WAL，B 在既有业务恢复应用中逐条清理租户的 RocksDB 临时去重索引；单次维护 tick 持续数分钟。后续源码复核更正初始归因：`CommonCertifiedPartitionAssignments.all` 支持当前可用的部分分区，`find` 仅拒绝缺席的目标分区；不能据此认定 Common 拒绝整份清单。现场有全局定时任务因异常中断该次调用，但影响范围仍须沿具体业务循环核对。VM 7 GiB swap 全满、可用内存约 2.5 GiB，CPU 压力偏高；尚不将资源压力认定为唯一原因。
 
 优先现役恢复，已经仅取消本机独立候选验收的四个自有进程，保留此前 371 项安全通过及后续阶段原记录。取消属于主动释放资源，不是完整资格通过，也不掩盖前一轮真实断言失败。没有重启现役业务、Colima 或删除原 WAL、修改签名／Epoch／租约／资金检查。新候选仍不部署，十租户完全恢复和核账前不追加现役故障演练。
 

@@ -25,6 +25,7 @@ def main():
     os.umask(0o077)
     args.output.mkdir(parents=True)
     names = {'supervisor-events.txt', 'voter-states-before-cleanup.txt',
+             'a-unaffected-restart-ack.txt', 'unaffected-restart-physical-proof.txt',
              'final-manifest.txt', 'final-manifest.stat',
              'final-partition-revisions.txt', 'final-partition-revisions.stat'}
     scenarios = sorted((p for p in root.iterdir() if p.is_dir() and not p.is_symlink()),

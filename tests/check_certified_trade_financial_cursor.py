@@ -28,7 +28,8 @@ def statement(min_epoch, predecessors=False):
     predecessor_query = """
 WITH epoch_ranges AS (
  SELECT partition_id,source_epoch,MAX(journal_seq) AS last_seq
- FROM dc_trade_projection_event GROUP BY partition_id,source_epoch
+ FROM dc_trade_projection_event FORCE INDEX (idx_trade_projection_audit_cursor)
+ GROUP BY partition_id,source_epoch
 ), epoch_links AS (
  SELECT partition_id,source_epoch,
    LAG(source_epoch,1,0) OVER (PARTITION BY partition_id ORDER BY source_epoch) AS prior_epoch,
@@ -38,7 +39,8 @@ WITH epoch_ranges AS (
  SELECT e.source_epoch,e.previous_epoch,e.previous_seq,
    CASE WHEN e.journal_seq=1 THEN l.prior_epoch ELSE e.source_epoch END AS actual_epoch,
    CASE WHEN e.journal_seq=1 THEN l.prior_seq ELSE e.journal_seq-1 END AS actual_seq
- FROM dc_trade_projection_event e JOIN epoch_links l USING (partition_id,source_epoch)
+ FROM dc_trade_projection_event e FORCE INDEX (idx_trade_projection_audit_cursor)
+ JOIN epoch_links l USING (partition_id,source_epoch)
 )
 SELECT 'predecessor_links',COUNT(*),COUNT(CASE WHEN NOT(
        (previous_epoch <=> actual_epoch) AND (previous_seq <=> actual_seq)
@@ -60,7 +62,8 @@ SELECT 'extra_cursors',COUNT(*) FROM dc_trade_financial_readmodel_cursor c
  LEFT JOIN dc_trade_projection_watermark w USING (partition_id) WHERE w.partition_id IS NULL;
 WITH ranges AS (
  SELECT partition_id,source_epoch,MIN(journal_seq) AS first_seq,MAX(journal_seq) AS last_seq,
-        COUNT(*) AS frames FROM dc_trade_projection_event GROUP BY partition_id,source_epoch
+        COUNT(*) AS frames FROM dc_trade_projection_event FORCE INDEX (idx_trade_projection_audit_cursor)
+ GROUP BY partition_id,source_epoch
 )
 SELECT 'source_epoch_ranges', COUNT(*), COUNT(CASE WHEN w.partition_id IS NULL
     OR r.source_epoch<2 OR r.first_seq<>1 OR r.last_seq<>r.frames
