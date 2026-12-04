@@ -127,6 +127,14 @@ RETRY_FIXTURES = {
     'src/test/java/com/app/common/replication/CommonCertifiedLivePoisonRecoveryTest.java',
     'src/test/java/com/app/common/replication/CommonCertifiedProbeOutcomeTest.java',
 }
+RETRY_LOGGING = 'src/test/resources/log4j.properties'
+RETRY_LOGGING_VALUES = {
+    'log4j.rootLogger': 'WARN, stderr',
+    'log4j.appender.stderr': 'org.apache.log4j.ConsoleAppender',
+    'log4j.appender.stderr.Target': 'System.err',
+    'log4j.appender.stderr.layout': 'org.apache.log4j.PatternLayout',
+    'log4j.appender.stderr.layout.ConversionPattern': '%p %c %m%n',
+}
 
 
 def source_manifest(candidate):
@@ -167,8 +175,27 @@ def reusable_prephysical(candidate, parent):
     check_prephysical_artifacts(parent, state)
     before, after = source_manifest(parent), source_manifest(candidate)
     changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
-    if not changed or not changed.issubset(RETRY_FIXTURES):
+    if not changed or not changed.issubset(RETRY_FIXTURES | {RETRY_LOGGING}):
         raise ValueError('Prerequisite reuse is restricted to the reviewed physical probe fixture changes')
+    if RETRY_LOGGING in changed:
+        # A test-only WARN console configuration removes discarded packet
+        # formatting. It cannot silence warnings, alter assertions, load a
+        # custom appender, change production code or reuse a physical result.
+        logging = candidate / 'source' / RETRY_LOGGING
+        if not logging.is_file():
+            raise ValueError('A reviewed test logging configuration cannot be removed')
+        properties = {}
+        for line in logging.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith(('#', '!')):
+                continue
+            key, separator, value = line.partition('=')
+            key, value = key.strip(), value.strip()
+            if not separator or key in properties:
+                raise ValueError('Unexpected test logging configuration')
+            properties[key] = value
+        if properties != RETRY_LOGGING_VALUES:
+            raise ValueError('Only the reviewed WARN console configuration can reuse prerequisites')
     for name in RETRY_FIXTURES:
         old = (parent / 'source' / name).read_text()
         new = (candidate / 'source' / name).read_text()

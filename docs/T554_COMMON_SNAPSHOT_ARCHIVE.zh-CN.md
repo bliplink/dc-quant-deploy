@@ -8,6 +8,12 @@ Common `c4d76553fb431011443a51512aa9c88817cde6f9` 只优化纯文本清单解析
 
 冻结 JAR：`3ef4f7f29ff91b1baf4173c185636d774582ee21f48362a089b0b75ba5e940d8`。`manifest-parse-candidate` 于 17:45:51 从头运行全部资格，不复用不同 JAR 的检查；新物理结果目录为 `manifest-parse-physical`。现役 Order／Trade 未更换。上一轮明确失败和原日志均保留；下面的阶段通过记录不代表完整资格通过。
 
+18:37，对照已确认测试 DEBUG 包格式化开销后，原 `manifest-parse-candidate` 的完整物理演练被明确中断，保留 NO-GO／中断原因及所有原数据，不记作完整物理失败或通过。它的十五项前置阶段已全部成功，现役业务进程未停止。`manifest-warn-candidate` 冻结 Common `ec83070`，与 `c4d7655` **整个生产 JAR 字节完全相同**，唯一源码差异为测试资源 `src/test/resources/log4j.properties`，没有改 Java 断言、时限或生产配置。
+
+新资格仅复用同一 JAR 已通过的十三项非编译前置结果，保留父记录／日志／源码清单 SHA；重新编译测试、执行全部原探针结果检查，并从头执行 25 项 Native、混合中断返回、正常双向接管与重复回主。资格读取器只允许这份五项属性完全匹配的 WARN 控制台配置；静音、删除配置、其他输出器或额外属性均被拒绝。原 JAR／生产源码改变、缺检查、日志篡改、测试删除、尚在运行或嵌套继承仍被拒绝，八项发布资格检查及新增子场景通过。完整新物理门禁通过前保持禁止部署。
+
+证据：[相同 JAR／唯一测试资源差异](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-warn-identical-jar-review.json) · [原私有演练中断记录](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-private-qualification-superseded.json) · [资格复用约束检查](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-optimization/logging-fixture-reuse-tests.log)。
+
 原完整 Native 最终执行 25 项，一项在证据保存时失败：新增延迟业务探针与原索引压缩用例共用同一目录。测试修正 `fada6ad` 给延迟场景单独目录，保持禁止覆盖原签名；两项在同一 JVM、同一证据根目录下均通过。发布读取器要求两轮通过标记，并分别校验两份原始 WAL、双侧签名投票、压缩索引、实际历史读取和冷启动回执，不接受只保留一份结果。两份独立物理证据核验通过，发布资格单元检查八项通过。此修正仅消除测试输出冲突，不能抹去原回主超时。
 
 证据：[原始解析回归失败](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-optimization/original-parser-red.log) · [50 项定向检查](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-optimization/optimized-parser-targeted-tests.log) · [同探针对照](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-optimization/final-comparison.json) · [两场景同 JVM 验证](/Users/kong/.opentradingcore/t554-retention-20261204/fixture-evidence-isolation-pair/state.json) · [两份物理证据核对](/Users/kong/.opentradingcore/t554-retention-20261204/fixture-evidence-isolation-pair/physical-evidence-verification.json) · [新完整资格](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-candidate/qualification/state.json)。

@@ -62,7 +62,8 @@ class QualificationResultTest(unittest.TestCase):
 class CompleteReleaseCheckTest(unittest.TestCase):
     def test_fixture_retry_cannot_reuse_different_jar_source_or_incomplete_prerequisites(self):
         for change in ('none', 'running', 'different-jar', 'changed-main', 'missing-cold',
-                       'changed-log', 'removed-test', 'other-test-file', 'nested-reuse'):
+                       'changed-log', 'removed-test', 'other-test-file', 'nested-reuse',
+                       'logging-only', 'unsafe-logging', 'logging-removal'):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 parent, results, state = self.fixture(root)
@@ -83,12 +84,18 @@ class CompleteReleaseCheckTest(unittest.TestCase):
                     files = {'pom.xml': '<project/>', 'src/main/java/Main.java': 'class Main {}'}
                     for name in QUALIFY['RETRY_FIXTURES']:
                         files[name] = 'class Probe { @Test public void original() {} }'
+                    logging = '\n'.join(key + '=' + value for key, value in QUALIFY['RETRY_LOGGING_VALUES'].items()) + '\n'
+                    if change == 'logging-removal' and directory == parent:
+                        files[QUALIFY['RETRY_LOGGING']] = logging
                     if directory == candidate:
                         native = next(name for name in QUALIFY['RETRY_FIXTURES'] if 'LivePoison' in name)
                         files[native] += '\n// corrected process-return timing\n'
                         if change == 'changed-main': files['src/main/java/Main.java'] += ' // changed'
                         if change == 'removed-test': files[native] = 'class Probe {}'
                         if change == 'other-test-file': files['src/test/java/Another.java'] = 'class Another {}'
+                        if change in ('logging-only', 'unsafe-logging'):
+                            files[native] = 'class Probe { @Test public void original() {} }'
+                            files[QUALIFY['RETRY_LOGGING']] = logging.replace('WARN, stderr', 'OFF') if change == 'unsafe-logging' else logging
                     rows = []
                     for name, text in sorted(files.items()):
                         path = directory / 'source' / name
@@ -97,7 +104,7 @@ class CompleteReleaseCheckTest(unittest.TestCase):
                         rows.append(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + name)
                     (directory / 'source.sha256').write_text('\n'.join(rows) + '\n')
                 if change == 'changed-log': (parent / 'qualification/safety.log').write_text('changed')
-                if change == 'none':
+                if change in ('none', 'logging-only'):
                     inherited, record = QUALIFY['reusable_prephysical'](candidate, parent)
                     self.assertEqual('NO_GO', inherited['status'])
                     self.assertEqual(state['common_sha256'], record['common_sha256'])
