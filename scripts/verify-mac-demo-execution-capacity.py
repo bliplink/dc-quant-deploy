@@ -127,7 +127,8 @@ def cleanup_accounts(accounts, location, run, report, refresh_credentials=False)
             report.setdefault('cleanup_errors', []).append(error_status(error))
 
 
-def run_window(root, rate, seconds, run, report):
+def run_window(root, rate, seconds, run, report, *, qualified_common_images=None):
+    gate = {"qualified_common_images": qualified_common_images} if qualified_common_images else {}
     stop, changed = Event(), Event()
     guard = Lock()
     accounts, records, seen, stream_errors = [], {}, set(), []
@@ -194,7 +195,7 @@ def run_window(root, rate, seconds, run, report):
             maker.place_limit_order(SYMBOL, 'SELL', str(QUANTITY * (planned + 1)), PRICE, clord_id=maker_id)
             maker_trader = (location, maker.session.user_id, maker.session.token)
             CANCEL['await_order'](maker_trader, SYMBOL, maker_id, True)
-            control_before = CAPACITY['require_strict_demo'](root)
+            control_before = CAPACITY['require_strict_demo'](root, **gate)
             report['control_generation_before'] = control_before
             report['from'] = datetime.now(timezone.utc).isoformat()
             report['stage'] = 'FIXED_RATE_WINDOW'
@@ -263,7 +264,7 @@ def run_window(root, rate, seconds, run, report):
                 for row in report['orders'])
             report.update(scheduler_drops=dropped, stream_errors=list(stream_errors),
                           planned_orders=planned, measurement_complete=True)
-            report['control_generation_after'] = CAPACITY['require_strict_demo'](root, check_space=False)
+            report['control_generation_after'] = CAPACITY['require_strict_demo'](root, check_space=False, **gate)
             report['control_stable'] = report['control_generation_after'] == control_before
         finally:
             stop.set()
@@ -275,7 +276,8 @@ def run_window(root, rate, seconds, run, report):
                     report['orders'] = [dict(row) for row in records.values()]
 
 
-def run_tcp_window(root, rate, seconds, run, report):
+def run_tcp_window(root, rate, seconds, run, report, *, qualified_common_images=None):
+    gate = {"qualified_common_images": qualified_common_images} if qualified_common_images else {}
     native = runpy.run_path(str(HERE / 'mac-demo-native-tcp.py'))
     accounts = []
     with CANCEL['controlled_products'](run, report) as (location, products):
@@ -293,7 +295,7 @@ def run_tcp_window(root, rate, seconds, run, report):
             accounts[0]['order_attempted'] = True
             maker.place_limit_order(SYMBOL, 'SELL', str(QUANTITY * (planned + 1)), PRICE, clord_id=maker_id)
             CANCEL['await_order']((location, maker.session.user_id, maker.session.token), SYMBOL, maker_id, True)
-            control_before = CAPACITY['require_strict_demo'](root)
+            control_before = CAPACITY['require_strict_demo'](root, **gate)
             report['control_generation_before'] = control_before
             report['stage'] = 'NATIVE_TCP_FIXED_RATE_WINDOW'
             accounts[1]['order_attempted'] = True
@@ -307,7 +309,7 @@ def run_tcp_window(root, rate, seconds, run, report):
             report.update(measured)
             report['resource_samples'] = samples
             report['resource_sampling_scope'] = 'Native connection, offered window and bounded tail. Native timestamps delimit the offered window.'
-            report['control_generation_after'] = CAPACITY['require_strict_demo'](root, check_space=False)
+            report['control_generation_after'] = CAPACITY['require_strict_demo'](root, check_space=False, **gate)
             report['control_stable'] = report['control_generation_after'] == control_before
         finally:
             cleanup_accounts(accounts, location, run, report, refresh_credentials=True)
@@ -319,7 +321,10 @@ def main():
     parser.add_argument('--rate', type=float, default=1)
     parser.add_argument('--seconds', type=int, default=60)
     parser.add_argument('--transport', choices=('http', 'tcp'), default='http')
+    parser.add_argument("--qualified-common-images", type=Path,
+                        help="Exact fully qualified Common-only overlay inventory for the current four voters")
     args = parser.parse_args()
+    gate = {"qualified_common_images": args.qualified_common_images} if args.qualified_common_images else {}
     if not 0 < args.rate <= 100 or not 60 <= args.seconds <= 300 or args.rate * args.seconds > 6000:
         parser.error('Use more than 0 and at most 100 orders/s, 60–300 seconds, at most 6000 planned orders')
     os.umask(0o077)
@@ -330,11 +335,11 @@ def main():
         from websocket import WebSocketTimeoutException  # noqa: F401
     except ImportError:
         parser.error('Install the deployed SDK realtime extra before creating benchmark tenants')
-    CAPACITY['require_strict_demo'](root)
+    CAPACITY['require_strict_demo'](root, **gate)
     settlement_admission=CAPACITY['require_robot_settlements_ready'](root)
     run = secrets.token_hex(4)
     output = root / ('execution-capacity-' + run + '.json')
-    report = {'generation': root.name, 'common_release': CAPACITY['common_release_identity'](root),
+    report = {'generation': root.name, 'common_release': CAPACITY['common_release_identity'](root, **gate),
               'measurement_source_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               'scope': 'Single tenant/product hotspot, signed HTTP submission to authenticated WebSocket final execution receipt',
               'arrival_model': 'Fixed scheduled rate, at most 16 outstanding HTTP requests, no mutation retries',
@@ -354,7 +359,7 @@ def main():
         with (root.parent / '.mac-demo-fresh.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             window = run_tcp_window if args.transport == 'tcp' else run_window
-            window(root, args.rate, args.seconds, run, report)
+            window(root, args.rate, args.seconds, run, report, **gate)
             rows = report.get('orders', [])
             report['responses'] = dict(Counter(row.get('outcome', 'NO_RESPONSE') for row in rows))
             for field in ['ack_ms', 'client_fill_ms', 'scheduled_fill_ms', 'dispatch_delay_ms']:

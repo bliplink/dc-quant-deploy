@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 import fcntl
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -55,10 +56,44 @@ def complete_latency_observation(sample, locations):
                     for key in ("p50", "p95", "p99", "p99_9")))
 
 
-def common_release_identity(root):
+def qualified_pressure_inventory(root, images_file):
     release = FRESH["env_pairs"](root / "common-release.env")
-    return {"common_revision": release["common_revision"], "common_sha256": release["common_sha256"],
-            "client_ack_policy": release.get("client_ack_policy", "STRICT_QUORUM")}
+    if not FRESH["verified_common_release"](release):
+        raise RuntimeError("The original verified release is required before an upgraded pressure window")
+    return runpy.run_path(str(HERE / "qualify-mac-common-candidate.py"))[
+        "require_previous_common_images"](root, Path(images_file), release["common_sha256"])
+
+
+def common_release_identity(root, *, qualified_common_images=None):
+    release = FRESH["env_pairs"](root / "common-release.env")
+    identity = {"common_revision": release["common_revision"], "common_sha256": release["common_sha256"],
+                "client_ack_policy": release.get("client_ack_policy", "STRICT_QUORUM")}
+    if qualified_common_images is not None:
+        images, qualified = qualified_pressure_inventory(root, qualified_common_images)
+        identity.update(original_common_revision=identity["common_revision"],
+                        original_common_sha256=identity["common_sha256"],
+                        common_revision=qualified["common_revision"], common_sha256=qualified["common_sha256"],
+                        common_fault_result=qualified["physical_result"],
+                        qualified_common_images=str(Path(qualified_common_images).resolve(strict=True)),
+                        qualified_common_images_sha256=hashlib.sha256(Path(qualified_common_images).read_bytes()).hexdigest(),
+                        qualification_sha256=images["qualification_sha256"])
+    return identity
+
+
+def require_qualified_pressure_voters(root, images):
+    names = [f"{root.name}-{service}-{slot}-hostready" for service in ("order", "trade") for slot in "ab"]
+    voters = json.loads(subprocess.check_output(["docker", "inspect", *names], text=True, timeout=20))
+    if len(voters) != 4 or {row["Name"] for row in voters} != {"/" + name for name in names}:
+        raise RuntimeError("All four original physical voters are required before pressure")
+    for voter in voters:
+        kind = "order" if voter["Name"] in {"/" + name for name in names[:2]} else "trade"
+        if not voter["State"]["Running"] or voter["Image"] != images["images"][kind]["image"]:
+            raise RuntimeError("Pressure requires the same qualified Common-only release on all four voters")
+        service = "OrderSvr" if kind == "order" else "TradeSvr"
+        actual = subprocess.check_output(["docker", "exec", voter["Id"], "sha256sum",
+                    f"/srv/dc/dc/{service}/lib/com.app.common-mac-demo.jar"], text=True, timeout=20).split()
+        if not actual or actual[0] != images["common_sha256"]:
+            raise RuntimeError("Running pressure Common bytes differ from their physical qualification")
 
 
 def require_client_ack_policy(root, release, approved_common_shas=None):
@@ -89,7 +124,15 @@ def require_client_ack_policy(root, release, approved_common_shas=None):
     return selected
 
 
-def require_strict_demo(root, check_space=True, *, witness_common_sha256=None, approved_common_shas=None):
+def require_strict_demo(root, check_space=True, *, witness_common_sha256=None, approved_common_shas=None,
+                        qualified_common_images=None):
+    if qualified_common_images is not None:
+        if witness_common_sha256 is not None or approved_common_shas is not None:
+            raise RuntimeError("A pressure window cannot combine a qualified release with mixed maintenance versions")
+        images, _ = qualified_pressure_inventory(root, qualified_common_images)
+        require_qualified_pressure_voters(root, images)
+        witness_common_sha256 = images["common_sha256"]
+        approved_common_shas = {images["common_sha256"]}
     active = subprocess.check_output(
         ["docker", "inspect", "-f", '{{index .Config.Labels "com.docker.compose.project"}}',
          "dc-saas-gateway", "dc-saas-mysql", "dc-saas-robotsvr"], text=True, timeout=20).splitlines()
@@ -258,13 +301,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("generation", type=Path)
     parser.add_argument("target", choices=(10, 50, 200), type=int)
+    parser.add_argument("--qualified-common-images", type=Path,
+                        help="Exact fully qualified Common-only overlay inventory; all four voters and witnesses must match")
     args = parser.parse_args()
     root = args.generation.resolve(strict=True)
+    gate = {"qualified_common_images": args.qualified_common_images} if args.qualified_common_images else {}
     if root.parent != FRESH["LOCAL"].resolve():
         parser.error("Use the original Mac Demo directory")
     with (root.parent / ".mac-demo-fresh.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require_strict_demo(root)
+        require_strict_demo(root, **gate)
         locations = enroll(args.target)
         deadline = time.monotonic() + 900
         while time.monotonic() < deadline:
@@ -277,7 +323,7 @@ def main():
         resource_samples = []
         control_before = None
         if rows.keys() == locations and all(state == "RUNNING" for state in rows.values()):
-            control_before = require_strict_demo(root)
+            control_before = require_strict_demo(root, **gate)
             print("All selected Robots are running. Measuring a five-minute steady window.", flush=True)
             since = datetime.now(timezone.utc)
             with MEASURE["sample_resources"](root.name) as resource_samples:
@@ -295,9 +341,9 @@ def main():
                        "status": "MEASUREMENT_COMPLETE_VALIDATION_PENDING", "passed": False},
                       evidence, indent=2)
             evidence.write("\n")
-        control_after = require_strict_demo(root, check_space=False)
+        control_after = require_strict_demo(root, check_space=False, **gate)
         sample = MEASURE["measure"](root.name, since, until, locations)
-        sample["common_release"] = common_release_identity(root)
+        sample["common_release"] = common_release_identity(root, **gate)
         sample["target_tenants"] = args.target
         sample["resource_samples"] = resource_samples
         sample["control_generation_before"] = control_before

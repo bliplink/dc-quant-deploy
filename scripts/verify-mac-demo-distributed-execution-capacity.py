@@ -53,10 +53,13 @@ def arrival_offset_ns(pattern, index, streams, rate):
     return round(1e9 * index / (rate * streams)) if pattern == 'staggered' else 0
 
 
-def reviewed_replication_lanes(root):
+def reviewed_replication_lanes(root, *, qualified_common_images=None):
     """Describe only the lane formula present in this release's verified source."""
     release = CAPACITY['FRESH']['env_pairs'](root / 'common-release.env')
-    source = Path(release['common_fault_result']) / 'source/src/main/java/com/app/common/replication/DirectNettyReplicationTransport.java'
+    result = release['common_fault_result']
+    if qualified_common_images is not None:
+        result = CAPACITY['common_release_identity'](root, qualified_common_images=qualified_common_images)['common_fault_result']
+    source = Path(result) / 'source/src/main/java/com/app/common/replication/DirectNettyReplicationTransport.java'
     try:
         raw = source.read_bytes()
     except OSError:
@@ -249,7 +252,10 @@ def main():
                         help='Retain integrity results but exclude an observed/profiled window from performance acceptance')
     parser.add_argument('--diagnostic-jfr', action='store_true',
                         help='Record bounded JDK profiles; requires --diagnostic-only')
+    parser.add_argument("--qualified-common-images", type=Path,
+                        help="Exact fully qualified Common-only overlay inventory for the current four voters")
     args = parser.parse_args()
+    gate = {"qualified_common_images": args.qualified_common_images} if args.qualified_common_images else {}
     if args.diagnostic_only and args.require_performance_target:
         parser.error('A diagnostic window cannot be used for performance acceptance')
     if args.diagnostic_jfr and not args.diagnostic_only:
@@ -284,9 +290,9 @@ def main():
     try:
         with (root.parent / '.mac-demo-fresh.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            before = CAPACITY['require_strict_demo'](root)
-            report['common_release'] = CAPACITY['common_release_identity'](root)
-            report['reviewed_replication_lanes'] = reviewed_replication_lanes(root)
+            before = CAPACITY['require_strict_demo'](root, **gate)
+            report['common_release'] = CAPACITY['common_release_identity'](root, **gate)
+            report['reviewed_replication_lanes'] = reviewed_replication_lanes(root, **gate)
             baseline = CAPACITY['demo_tenants']()
             if len(baseline) != 10 or any(value != 'RUNNING' for value in baseline.values()):
                 raise RuntimeError('Distributed measurement requires the original ten healthy Robots')
@@ -385,7 +391,7 @@ def main():
                     report['background_robots_at_admission'] = CAPACITY['demo_tenants']()
                     if report['background_robots_at_admission'] != baseline:
                         raise RuntimeError('Original Robot cohort changed during setup')
-                    report['control_generation_before'] = CAPACITY['require_strict_demo'](root)
+                    report['control_generation_before'] = CAPACITY['require_strict_demo'](root, **gate)
                     if report['control_generation_before'] != before:
                         raise RuntimeError('Common control changed before the offered window')
                     with ExitStack() as diagnostics:
@@ -418,7 +424,7 @@ def main():
                     report['stage'] = 'CLIENT_AND_PROJECTION_VERIFICATION'
                     report['aggregate'] = summarize_streams(
                         report['streams'], args.seconds, report['common_release']['client_ack_policy'], queue_layout)
-                    report['control_generation_after'] = CAPACITY['require_strict_demo'](root, check_space=False)
+                    report['control_generation_after'] = CAPACITY['require_strict_demo'](root, check_space=False, **gate)
                     report['control_stable'] = report['control_generation_after'] == before
                     report['projection_verification'] = verify_stream_projections(report['streams'])
                 finally:

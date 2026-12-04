@@ -331,7 +331,10 @@ def main():
     parser.add_argument("--concurrency", choices=(1, 4, 8, 16, 32), type=int)
     parser.add_argument("--transport", choices=("http", "tcp"))
     parser.add_argument("--require-performance-target", action="store_true")
+    parser.add_argument("--qualified-common-images", type=Path,
+                        help="Exact fully qualified Common-only overlay inventory for the current four voters")
     args = parser.parse_args()
+    gate = {"qualified_common_images": args.qualified_common_images} if args.qualified_common_images else {}
     if args.transport is None:
         args.transport = "tcp" if args.require_performance_target else "http"
     if not 30 <= args.seconds <= 300:
@@ -343,7 +346,7 @@ def main():
         levels = (args.concurrency,)
     root = args.generation.resolve(strict=True)
     run = secrets.token_hex(4)
-    report = {"generation": root.name, "common_release": CAPACITY["common_release_identity"](root),
+    report = {"generation": root.name, "common_release": CAPACITY["common_release_identity"](root, **gate),
               "run": run, "passed": False, "phases": [],
               "requested_mode": args.mode, "requested_concurrency": args.concurrency,
               "transport": args.transport,
@@ -370,7 +373,7 @@ def main():
     output = root / f"order-cancel-capacity-{run}.json"
     with (root.parent / ".mac-demo-fresh.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        CAPACITY["require_strict_demo"](root)
+        CAPACITY["require_strict_demo"](root, **gate)
         try:
             report["background_settlement_admission"] = CAPACITY["require_robot_settlements_ready"](root)
             native_work = None
@@ -397,7 +400,7 @@ def main():
                         with native_window_sessions(traders[:concurrency], symbol, run,
                                                     mode + str(concurrency), report,
                                                     args.transport == "tcp") as native_traders:
-                            control_before = CAPACITY["require_strict_demo"](root)
+                            control_before = CAPACITY["require_strict_demo"](root, **gate)
                             market = api("MDSvr", "queryPublicMarket", {"location": location, "securityID": symbol})
                             bids = [Decimal(row["MDEntryPx"]) for row in market["orderBook"]["NoMDEntries"]
                                     if row["MDEntryType"] == "0"]
@@ -467,7 +470,7 @@ def main():
                                     "max_requests_per_second", "paced_requests", "pacing_wait_ms",
                                     "pacing_included_in_request_latency")} for row in measurements]
                             output.write_text(json.dumps(report, indent=2) + "\n")
-                            control_after = CAPACITY["require_strict_demo"](root)
+                            control_after = CAPACITY["require_strict_demo"](root, **gate)
                             phase.update(elapsed_seconds=round(elapsed, 3), records=records, resources=resources,
                                          control_generation_before=control_before, control_generation_after=control_after,
                                          complete_cycles_per_second=round(sum(r["passed"] for r in records) / elapsed, 3),
@@ -533,7 +536,7 @@ def main():
                                         cleanup.append(record)
                                 phase["failure_cleanup"] = cleanup
                                 raise RuntimeError("Order/cancel phase did not reconcile")
-            CAPACITY["require_strict_demo"](root)
+            CAPACITY["require_strict_demo"](root, **gate)
             report["passed"] = True
         except Exception as exc:
             report["failure"] = type(exc).__name__ + ": " + str(exc)[:180]
