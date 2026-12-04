@@ -124,7 +124,7 @@ def verify_live_role_census(directory):
         raise ValueError("Returned Common voters did not retain independent stable live processes")
 
 
-def verify_nonempty_strict_home_predecessor(directory):
+def verify_nonempty_strict_home_predecessor(directory, require_local_predecessor=False):
     """Audit the genuine intermediate quorum commit and returned registry read.
     This only checks artifacts from the preceding physical Java fault drill."""
     ack = (directory / 'a-intermediate-strict-ack').read_text().splitlines()
@@ -133,6 +133,12 @@ def verify_nonempty_strict_home_predecessor(directory):
             or ack[2] != 'sha256=' + hashlib.sha256(bytes((12, 34, 56))).hexdigest()):
         raise ValueError('Missing original intermediate strict quorum ACK')
     sequence = int(ack[1].split('=')[1])
+    if require_local_predecessor:
+        local = (directory / 'a-intermediate-local-ack').read_text().splitlines()
+        if (len(local) != 3 or local[0] != 'epoch=3 quorumDurable=false rpoRisk=true'
+                or not re.fullmatch(r'sequence=[1-9][0-9]*', local[1])
+                or local[2] != 'sha256=' + hashlib.sha256(bytes((77, 11, 22))).hexdigest()):
+            raise ValueError('Home probe lacks its actual preceding LOCAL receipt')
     history = (directory / 'b-intermediate-strict-history-proof').read_text().splitlines()
     if history != ['partition=P128 originalEpoch=4 currentEpoch=5', ack[1], ack[2],
                    'registry=actual originalQuorumAck=true replayedBeforeHomeWrite=true']:
@@ -711,7 +717,8 @@ def main():
                     marker = 'T554_NONZERO_STRICT_REARM_HOME_ORIGINAL_QUORUM_ACK_REPLAY_PASS'
                     if len(re.findall(r'^[.]*' + marker + '$', log, re.M)) != 1:
                         raise ValueError('Missing nonempty strict predecessor Home replay gate')
-                    verify_nonempty_strict_home_predecessor(directory)
+                    verify_nonempty_strict_home_predecessor(directory,
+                        require_local_predecessor='a-intermediate-local-ack' in poison_source.read_text())
             if scenario.startswith("normal-dual-async"):
                 receipt = (directory / "a-local-acked-before-peer").read_text().strip()
                 expected_head = 65 if scenario.startswith("normal-dual-async-pipeline-64") else 2

@@ -60,6 +60,53 @@ class QualificationResultTest(unittest.TestCase):
 
 
 class CompleteReleaseCheckTest(unittest.TestCase):
+    def test_fixture_retry_cannot_reuse_different_jar_source_or_incomplete_prerequisites(self):
+        for change in ('none', 'running', 'different-jar', 'changed-main', 'missing-cold',
+                       'changed-log', 'removed-test', 'other-test-file', 'nested-reuse'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                parent, results, state = self.fixture(root)
+                state.update(status='NO_GO', current_stage='full-physical', failure='physical fixture failed')
+                if change == 'running': state['status'] = 'RUNNING'
+                if change == 'missing-cold': state['cold'].pop(QUALIFY['COLD'][0][0])
+                if change == 'nested-reuse': state['prephysical_reused_from'] = dict(candidate='another')
+                (parent / 'qualification/state.json').write_text(json.dumps(state))
+                candidate = root / 'retry'
+                candidate.mkdir()
+                (candidate / 'jar.sha').write_text(state['common_sha256'])
+                (candidate / 'commit.sha').write_text('b' * 40)
+                original = (parent / 'common-tested-class-bytes.jar').read_bytes()
+                (candidate / 'common-tested-class-bytes.jar').write_bytes(
+                    b'different' if change == 'different-jar' else original)
+                import hashlib
+                for directory in (parent, candidate):
+                    files = {'pom.xml': '<project/>', 'src/main/java/Main.java': 'class Main {}'}
+                    for name in QUALIFY['RETRY_FIXTURES']:
+                        files[name] = 'class Probe { @Test public void original() {} }'
+                    if directory == candidate:
+                        native = next(name for name in QUALIFY['RETRY_FIXTURES'] if 'LivePoison' in name)
+                        files[native] += '\n// corrected process-return timing\n'
+                        if change == 'changed-main': files['src/main/java/Main.java'] += ' // changed'
+                        if change == 'removed-test': files[native] = 'class Probe {}'
+                        if change == 'other-test-file': files['src/test/java/Another.java'] = 'class Another {}'
+                    rows = []
+                    for name, text in sorted(files.items()):
+                        path = directory / 'source' / name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(text)
+                        rows.append(hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + name)
+                    (directory / 'source.sha256').write_text('\n'.join(rows) + '\n')
+                if change == 'changed-log': (parent / 'qualification/safety.log').write_text('changed')
+                if change == 'none':
+                    inherited, record = QUALIFY['reusable_prephysical'](candidate, parent)
+                    self.assertEqual('NO_GO', inherited['status'])
+                    self.assertEqual(state['common_sha256'], record['common_sha256'])
+                    self.assertNotIn('compile-fixtures', record['reused_stages'])
+                    self.assertEqual('PASSED_IDENTICAL_JAR_PREREQUISITES_ONLY_FULL_PHYSICAL_RERUN_REQUIRED', record['scope'])
+                else:
+                    with self.assertRaises(ValueError):
+                        QUALIFY['reusable_prephysical'](candidate, parent)
+
     def test_previous_overlay_requires_original_base_and_unchanged_complete_qualification(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

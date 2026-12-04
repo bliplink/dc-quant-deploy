@@ -2,17 +2,57 @@
 
 ## 2026-12-04 现场回主参数缺陷：修复及重新资格检查
 
-第一轮候选 `041f133`／`2ea538d6…` 于 09:34 完成全部独立资格检查，但业务集成后发现此前未覆盖的**非空中间严格 Epoch**。Order B 自动回主停在 169/256；两侧实际角色均为 256，写角色为 A 212、B 44，零恢复占用，十租户仍在报价成交。它保持严格双副本服务，但没有达到规定的 Home 128/128，不能报告滚动更新或稳定性验收完成。两侧 Order 与见证为 `2ea538d6…`；Trade 两侧仍为原 `b7b33c83…`。Order A 的轮转阈值为零，Order B／Trade 两侧为 256 MiB，尚未完成统一配置。
+第一轮候选 `041f133`／`2ea538d6…` 于 09:34 完成全部独立资格检查，但业务集成后发现此前未覆盖的**非空中间严格 Epoch**。Order B 维护时的回主观察停在 169/256；后续实读两侧实际角色均为 256，写角色为 A 212、B 44，零恢复占用，十租户仍在报价成交。它保持严格双副本服务，但没有达到规定的 Home 128/128，不能报告滚动更新或稳定性验收完成。两侧 Order 与见证为 `2ea538d6…`；Trade 两侧仍为原 `b7b33c83…`。Order A 的轮转阈值为零，Order B／Trade 两侧为 256 MiB，尚未完成统一配置。
 
 根因是第一轮新增窗口范围检查与旧调用参数不匹配：LOCAL 追平允许总计 65,536 条，回主预检却把这个总量传给严格复制的单批窗口检查（最多 4,096）。空提交头跳过检查，此前静止流量的独立演练没有触发。Common `19a799f` 改为复用现有严格恢复源的 `maxWindow/maxBytes`，移除回主路径中多余字段和构造参数，不扩大原安全边界、不改 ACK、签名、租约或 Epoch 判据。冻结新 JAR 为 `753b367f2be977a47e27e3ded734015bfd0e4ef31ca92b516f2b8562717bdf36`，尚未部署。
 
-原“正常关闭并自动恢复”演练已加强：P128 从 LOCAL 重新成为严格双副本后，先真实提交一笔不透明字节，再允许尝试回主；回主后必须从正式 Registry 按原 E4 坐标读出同一笔，并保留两侧原 WAL／累计提交索引。旧冻结 JAR 已真实复现 `Common physical recovery window is out of bounds`，新 JAR 定向测试进行中；完整新资格检查及现场修复均未完成。发布脚本补充前一版完整资格、原进程身份及失败记录核对，允许从原失败的严格中间位置重新更新；Common 仍自主执行所有状态变化。
+原“正常关闭并自动恢复”演练已加强：P128 从 LOCAL 重新成为严格双副本后，先真实提交一笔不透明字节，再允许尝试回主；回主后必须从正式 Registry 按原 E4 坐标读出同一笔，并保留两侧原 WAL／累计提交索引。旧冻结 JAR 已真实复现 `Common physical recovery window is out of bounds` 并按原门禁失败；新 JAR 的同场景定向演练及原字节复核均通过，两侧实际角色各 256、写角色各 128，保持不同会话并稳定存活。该轮前置资格检查通过，完整物理门禁随后出现下节说明的测试时序失败；修正测试后已在新目录重跑，现场仍未部署。发布脚本补充前一版完整资格、原进程身份及失败记录核对，允许从原失败的严格中间位置重新更新；Common 仍自主执行所有状态变化。
 
 Order 请求号容量已在两侧原配置调为 1,000,000，24 小时保留及原过期发布保持启用。旧 B 在 A 维护期间恢复了超过旧 200,000 上限的记录，会限制新单，未因此淘汰记录。第一台 A 已恢复全部双副本且 512 组物理文件一致，但连续 Robot 门禁因一个租户 132.7 秒报价间隔超过 100 秒而失败，原失败保留。接管／回主分别耗时约 127／456 秒，性能与连续性仍需修复，不能用容量提升替代验收。
 
 10:40 快照归档定时器 active，最近一轮成功压缩 21 份镜像、释放 207,192,064 字节，两服务各 256/256 严格 READY 可处理。Mac 可用约 94 GiB。最近业务窗口十租户 RUNNING、400 笔 Robot 报价、730 笔唯一成交、资金分录配对零异常。这些只读观察不替代故障验收；gzip 历史最终回收和 Trade 回执 TTL 仍未完成，长期总容量尚未有上限。
 
 证据：[A 原维护及业务失败](/Users/kong/.opentradingcore/mac-demo-20261203-221530/ha-order-a-term-5cael09_/evidence.json) · [B 原失败维护](/Users/kong/.opentradingcore/mac-demo-20261203-221530/ha-order-b-term-s24aczp5/evidence.json) · [现场实际角色](/Users/kong/.opentradingcore/t554-retention-20261204/after-stall-census) · [旧 JAR 非空 E4 回归诊断](/Users/kong/.opentradingcore/t554-retention-20261204/nonempty-home-regression/old-jar-live-regression) · [新冻结候选](/Users/kong/.opentradingcore/t554-retention-20261204/strict-home-bounds-candidate)
+
+### 非空中间 Epoch 门禁的测试时序修正与证据复用
+
+`19a799f`／`753b367f…` 的第一次完整物理门禁失败于正常关闭场景：返回 B 时 P128 尚未被接管，仍可合法停留在原 E2，新增测试却提前断言它应有 E4 探针，导致测试进程异常退出。失败目录保持 NO-GO，未部署。Common `934c744` **仅修改两个测试文件**：先等待 A 对 P128 返回真实 E3 LOCAL 回执，再允许测试监督器启动 B，随后取得 E4 原双副本回执、E5 Home 回执并通过正式 Registry 读回 E4。探针重试在测试状态机中幂等，普通重复载荷仍可见；八项探针回归及修正后的完整定向场景通过，实际角色两侧各 256／写角色各 128。
+
+新冻结候选 `strict-home-claimed-fixture-candidate` 的产品 JAR 仍为完整相同的 `753b367f…`。资格工具只允许在生产 JAR／源码完全一致、差异限于这两个测试文件、原安全／冷启动／隔离／在线检查均已成功且原记录已终结的情况下，复用原 13 项前置检查；新目录保留原日志字节、数据证据与父记录 SHA，新编译测试及八项受影响探针检查重新执行，**完整双向物理故障门禁全部重跑**。不沿用失败物理结果，不修改原 NO-GO，不接受不同 JAR、生产源码变化、缺项、日志修改或删除原测试。发布读取时再次核验继承关系，最终物理门禁未通过不能构建业务替换镜像。相关发布校验 35 项回归通过。
+
+证据：[原完整失败](/Users/kong/.opentradingcore/t554-retention-20261204/strict-home-bounds-candidate/qualification/state.json) · [修正后定向场景](/Users/kong/.opentradingcore/t554-retention-20261204/nonempty-home-regression/claimed-predecessor-evidence-live-poison/graceful-shutdown) · [同 JAR 新一轮完整验证](/Users/kong/.opentradingcore/t554-retention-20261204/strict-home-claimed-fixture-candidate/qualification/state.json)
+
+### Order 分区去重快照扫描优化：独立开发，尚未部署
+
+现役代码每次生成／安装一个分区的请求号快照，都会遍历整台节点的记录。已将分区索引作为原记录的派生引用维护，保留原全局请求身份冲突检查、签名过期处理及完全相同的快照字段；新的空分区操作不再扫描其他分区。Order `a5465e3` 的冻结完整模块编译及 11 项相关测试通过，涵盖暂存释放、跨品种身份、分区安装、历史跨分区复用、旧过期帧、并发其他分区写入与 WireFormat。后续 `3c775c5` 避免重复复制已复制的恢复行，并复用已存在的分区桶，冻结完整模块的同 11 项回归及同预算百万条容量检查也已通过。
+
+同一导出的原生产类与已审阅类，在十万条／十分区的离线模型中，128 个空分区快照的五轮中位耗时为 2,210.39 ms／1.80 ms，空分区还原为 1,989.39 ms／3.19 ms；所有原记录保留。该差异属于局部扫描成本，不能当作整套 TPS 或 P99。原生产 Registry SHA `415872a1…`，第一版审阅／冻结 Maven 编译产物均为 `23becaf2…`，测量绑定真实 class。
+
+首次百万条检查在验收程序生成两份巨型 JSON 字符串做最终比较时耗尽 1,280 MiB 测试堆，失败保留，现役没有执行该代码。检查改为逐条比较完整 JSON 值，保留同一字节级字段／顺序校验，并显式保持百万条注册表存活到堆采样。原版与第一版优化均在相同 1,280 MiB 堆通过百万条、23 小时不提前到期、无淘汰、两份十万条原 WireFormat 往返。活状态保留堆分别约 785,063,296／827,547,072 字节，索引成本约 42.5 MB；总脚本耗时 15.5／26.7 秒，包含数据生成、安装、两次编解码与比对，不能把局部扫描变快扩大为全流程耗时已改善。最后一版同预算通过，保持百万条活状态时保留堆为 827,545,864 字节。中间一次未正确保持工作集存活的采样无效，不用于容量结论。
+
+补充阶段计时样本：原版／最后一版的百万条安装约 4,462／3,853 ms，数据生成约 6,757／5,671 ms，两次镜像编解码、还原及完整比对约 12,560／23,280 ms。同为 1,280 MiB 测试堆，且独立 Common 门禁同时运行，这不是安静环境下的服务压测。大镜像阶段尚无整体加速结论，仍需按实际运行堆核对 GC／镜像开销；不把扫描局部收益扩大为端到端收益。
+
+证据：[原类与审阅类绑定](/Users/kong/.opentradingcore/t554-retention-20261204/order-partition-index/registry-byte-bindings.json) · [扫描原版](/Users/kong/.opentradingcore/t554-retention-20261204/order-partition-index/production-baseline-100k-scan.log) · [扫描优化](/Users/kong/.opentradingcore/t554-retention-20261204/order-partition-index/partition-index-100k-scan.log) · [百万条原版](/Users/kong/.opentradingcore/t554-retention-20261204/order-partition-index/retained-live-baseline-1m-1280m.log) · [百万条优化第一版](/Users/kong/.opentradingcore/t554-retention-20261204/order-partition-index/retained-live-reviewed-1m-1280m.log) · [最后一版复验](/Users/kong/.opentradingcore/t554-retention-20261204/order-partition-index/final-reviewed)
+
+### 现场自然故障与自动恢复：仍判稳定性未通过
+
+本轮只读巡查曾出现十个 Robot 仍 RUNNING／400 笔报价，但五分钟只有八个租户成交；KSDWCI、LBY3K7 未出现在成交及资金投影窗口，检查如实为 NO-GO。Trade 存在复制控制超时、Primary 被隔离和自动严格恢复记录，P019／P186／P189／P252 等分区由 E2 前进到 E4。没有手改角色、Epoch、READY 或重启业务进程；后续两侧实际角色各 256、写角色各 128，五分钟十租户 941 笔成交，资金配对零异常。完整财务复查通过：22 余额、22 持仓、10 游标、412,623 个前驱链接一致。
+
+原失败保留，后续恢复不追认中断窗口通过。超时的触发根因仍需分析；样本中 Mac 内存空闲比例 75%，Colima 可用约 1.7 GiB、3 GiB swap 已用满，但不能据此单独认定内存就是根因。Trade 没有 Full GC；后续一秒线程 CPU 采样未再捕获先前的单核高占用。这些是诊断观察，不能用增加超时或租约替代修复。
+
+证据：[原业务失败](/Users/kong/.opentradingcore/t554-retention-20261204/business-drop-1055/initial-failed-observation.json) · [自动恢复后业务](/Users/kong/.opentradingcore/t554-retention-20261204/business-drop-1055/followup.json) · [完整财务复查](/Users/kong/.opentradingcore/t554-retention-20261204/business-drop-1055/financial-followup.json) · [新旧 JAR 对照](/Users/kong/.opentradingcore/t554-retention-20261204/nonempty-home-regression/comparison.json)
+
+### Colima 同盘离线维护准备：尚未停机或修复
+
+只读确认 Docker 和 `/var/log/journal` 同在 `/dev/vda1`，而非另一块健康数据盘。超级块仍为 `clean with errors`，错误计数 1，时间为 2026-11-29 09:42:53，函数 `ext4_journal_check_start`；最近挂载是 12 月 3 日。当前未见新的内核 I/O／ext4 错误，不能仅据历史标记认定本次复制超时由它引起，也不能把文件系统视作已完成健康验收。
+
+原虚拟盘 `/Users/kong/.colima/_lima/colima/disk` 为 180 GiB，实际分配约 50.9 GiB；root 分区从扇区 2,099,200 起始，每扇区 512 字节。11:28 Mac 可用约 110.6 GiB，同 APFS 设备的原生 clone 能力及稀疏 extent 定位已用自建小文件／只读 seek 验证，本机 `e2fsck` 已存在。以上没有停服务、复制运行中磁盘作为恢复凭据或执行 fsck。
+
+准备方案：待当前 Common 验证与恢复完成，先记录十租户、严格角色、水位和财务基线，正常暂停写入并停同一 Colima；核验其实际退出后，克隆原盘保留完整回退点，在克隆数据上离线只读检查。只有确认属于无引用旧记录或其他已核实元数据问题，且不会改动现存业务文件内容时才修复；遇到涉及现存文件、丢弃数据或新异常立即停止。修复须先在克隆分区通过复验，再仅将已核验变更块用于同盘恢复，原备份保持不动；回归后重新核对 Common 双副本、财务、十租户及归档。预计维护 15–30 分钟，离线检查若暴露新问题则不能承诺按时完成。不会在挂载中的盘上修复，也不会仅清除错误标记。
+
+用户已明确选择“本轮先不停机，继续 Common 修复”。本轮维持 Colima 运行，离线维护后置，未执行停机或修盘；既有 Common 独立验证与受控逐台更新继续推进。历史文件系统错误仍列为未完成验收项，不能声称已修复。
+
+准备证据：[只读前置检查](/Users/kong/.opentradingcore/t554-retention-20261204/filesystem-maintenance-preflight/plan-preflight.json) · [现役超级块只读记录](/Users/kong/.opentradingcore/t554-retention-20261204/filesystem-maintenance-preflight/original-live-superblock-readonly.txt)
 
 ## 第一轮退役累计提交索引与轮转预检修复（2026-12-04 历史记录）
 

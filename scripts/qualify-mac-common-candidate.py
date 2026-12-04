@@ -85,6 +85,14 @@ def require_complete_qualification(candidate, results):
         raise ValueError('Automatic WAL reclaim capability differs from its physical proof')
     if rotation_proven:
         state['automatic_wal_rotation_and_raw_reclaim'] = True
+    check_prephysical_artifacts(candidate, state)
+    if state.get('prephysical_reused_from'):
+        verify_reused_prephysical(candidate, state)
+    return state
+
+
+def check_prephysical_artifacts(candidate, state):
+    work = candidate / 'qualification'
     required = {'compile-fixtures', 'compile-runner', 'safety', 'large-genesis-96m', 'historical-prefix'}
     required.update(name for name, _ in COLD + LIVE_LOCAL)
     required.update(name for name, _, _ in PARTITION_ISOLATION)
@@ -113,6 +121,86 @@ def require_complete_qualification(candidate, results):
         if state.get('partition_isolation', {}).get(name) != isolation_result(work, name):
             raise ValueError('Incomplete physical partition isolation evidence: ' + name)
     return state
+
+
+RETRY_FIXTURES = {
+    'src/test/java/com/app/common/replication/CommonCertifiedLivePoisonRecoveryTest.java',
+    'src/test/java/com/app/common/replication/CommonCertifiedProbeOutcomeTest.java',
+}
+
+
+def source_manifest(candidate):
+    result = {}
+    for line in (candidate / 'source.sha256').read_text().splitlines():
+        digest, name = line.split(maxsplit=1)
+        path = Path(name)
+        actual = candidate / 'source' / path
+        if (not re.fullmatch('[a-f0-9]{64}', digest) or path.is_absolute() or '..' in path.parts
+                or name in result or actual.is_symlink() or sha(actual) != digest):
+            raise ValueError('Frozen qualification source changed')
+        result[name] = digest
+    if not result or 'pom.xml' not in result:
+        raise ValueError('Missing complete frozen source manifest')
+    actual_names = {'pom.xml'} | {str(path.relative_to(candidate / 'source'))
+                                for path in (candidate / 'source/src').rglob('*') if path.is_file()}
+    if actual_names != set(result):
+        raise ValueError('Frozen source contains unlisted or missing files')
+    return result
+
+
+def reusable_prephysical(candidate, parent):
+    """Import only finished positive prerequisites for the identical JAR.
+    The failed physical result can never authorize business deployment."""
+    parent = parent.resolve(strict=True)
+    original_file = parent / 'qualification/state.json'
+    state = json.loads(original_file.read_text())
+    digest = (candidate / 'jar.sha').read_text().strip()
+    if (parent == candidate or state.get('status') != 'NO_GO' or not state.get('finished_at')
+            or state.get('current_stage') != 'full-physical' or not state.get('failure')
+            or state.get('prephysical_reused_from') or state.get('business_mutations') is not False
+            or state.get('production_go') is not False or state.get('common_sha256') != digest
+            or (parent / 'jar.sha').read_text().strip() != digest
+            or sha(parent / 'common-tested-class-bytes.jar') != digest
+            or sha(candidate / 'common-tested-class-bytes.jar') != digest
+            or state.get('common_revision') != (parent / 'commit.sha').read_text().strip()):
+        raise ValueError('Only a completed physical failure with the identical immutable JAR can reuse prerequisites')
+    check_prephysical_artifacts(parent, state)
+    before, after = source_manifest(parent), source_manifest(candidate)
+    changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+    if not changed or not changed.issubset(RETRY_FIXTURES):
+        raise ValueError('Prerequisite reuse is restricted to the reviewed physical probe fixture changes')
+    for name in RETRY_FIXTURES:
+        old = (parent / 'source' / name).read_text()
+        new = (candidate / 'source' / name).read_text()
+        cases = lambda text: set(re.findall(r'@Test(?:\([^)]*\))?\s+public\s+void\s+(\w+)\s*\(', text))
+        if not cases(old) or not cases(old).issubset(cases(new)):
+            raise ValueError('A previously required fixture test was removed')
+    names = sorted(row['name'] for row in state['stages'] if not row['name'].startswith('compile-'))
+    metadata = dict(candidate=str(parent), state_sha256=sha(original_file), common_sha256=digest,
+                    source_manifest_sha256=sha(parent / 'source.sha256'),
+                    new_source_manifest_sha256=sha(candidate / 'source.sha256'),
+                    changed_fixture_files=sorted(changed), reused_stages=names,
+                    scope='PASSED_IDENTICAL_JAR_PREREQUISITES_ONLY_FULL_PHYSICAL_RERUN_REQUIRED')
+    return state, metadata
+
+
+def verify_reused_prephysical(candidate, state):
+    inherited, metadata = reusable_prephysical(candidate, Path(state['prephysical_reused_from']['candidate']))
+    if state['prephysical_reused_from'] != metadata:
+        raise ValueError('Inherited prerequisite provenance changed')
+    rows = {row['name']: row for row in state['stages']}
+    for row in inherited['stages']:
+        if row['name'] not in metadata['reused_stages']:
+            continue
+        expected = dict(row, log=str(candidate / 'qualification' / (row['name'] + '.log')))
+        if rows.get(row['name']) != expected:
+            raise ValueError('An inherited positive test result changed')
+    log = candidate / 'qualification/fixture-revision-regression.log'
+    result = checked_result(log)
+    source = candidate / 'source/src/test/java/com/app/common/replication/CommonCertifiedProbeOutcomeTest.java'
+    count = len(re.findall(r'@Test(?:\([^)]*\))?\s+public\s+void\s+\w+\s*\(', source.read_text()))
+    if result['executed'] != count:
+        raise ValueError('All affected fixture safety tests must execute without skips')
 
 
 def require_previous_common_images(root, images_file, original_common):
@@ -186,6 +274,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('candidate', type=Path)
     parser.add_argument('results', type=Path)
+    parser.add_argument('--reuse-prephysical', type=Path,
+                        help='Reuse passed prerequisites only for an identical JAR and reviewed fixture-only correction')
     args = parser.parse_args()
     os.umask(0o077)
     candidate = args.candidate.resolve(strict=True)
@@ -209,6 +299,7 @@ def main():
                    check=True, stdout=subprocess.DEVNULL)
     subprocess.run(['git', '-C', str(common), 'diff', '--quiet', revision, fixture,
                     '--', 'pom.xml', 'src/main'], check=True)
+    reuse = reusable_prephysical(candidate, args.reuse_prephysical) if args.reuse_prephysical else None
     work = candidate / 'qualification'
     if work.exists():
         parser.error('Candidate already has a qualification attempt; preserve it and freeze a new candidate')
@@ -233,6 +324,20 @@ def main():
              'common_revision': revision, 'common_sha256': expected, 'physical_result': str(results),
              'qualifier_source_sha256': sha(qualifier_source),
              'business_mutations': False, 'stages': [], 'production_go': False}
+    if args.reuse_prephysical:
+        inherited, metadata = reuse
+        state['prephysical_reused_from'] = metadata
+        original_work = args.reuse_prephysical.resolve() / 'qualification'
+        for row in inherited['stages']:
+            if row['name'] not in metadata['reused_stages']:
+                continue
+            log = work / (row['name'] + '.log')
+            shutil.copyfile(Path(row['log']), log)
+            state['stages'].append(dict(row, log=str(log)))
+        for key in ('safety', 'cold', 'live_local', 'partition_isolation'):
+            state[key] = inherited[key]
+        for directory in ('strict-partition-isolation-evidence-live-poison', 'retained-partition-isolation-evidence'):
+            shutil.copytree(original_work / directory, work / directory)
     # The full verifier can run native and Home faults in separate JVMs.
     # Start it after the shorter-lease focused probes finish.
     env = dict(os.environ, JAVA_HOME=str(java), MAC_DEMO_COMMON_SOURCE=str(common),
@@ -299,56 +404,60 @@ def main():
         # Exercise the newly repaired availability boundary first so a
         # regression stops before the longer unchanged physical suite.
         # Every existing safety, cold and native gate remains mandatory.
-        state['partition_isolation'] = {}
-        for name, test_class, method in PARTITION_ISOLATION:
-            isolated = command[:]
-            isolated.insert(1, '-Dt554.fixture.evidence.directory=' + str(work / (name + '-evidence')))
-            phase(name, isolated + ['--method', 'com.app.common.replication.' + test_class, method])
-            state['partition_isolation'][name] = isolation_result(work, name)
+        if args.reuse_prephysical:
+            checked_result(phase('fixture-revision-regression', command + ['--classes',
+                'com.app.common.replication.CommonCertifiedProbeOutcomeTest']))
+        else:
+            state['partition_isolation'] = {}
+            for name, test_class, method in PARTITION_ISOLATION:
+                isolated = command[:]
+                isolated.insert(1, '-Dt554.fixture.evidence.directory=' + str(work / (name + '-evidence')))
+                phase(name, isolated + ['--method', 'com.app.common.replication.' + test_class, method])
+                state['partition_isolation'][name] = isolation_result(work, name)
+                save()
+            classes = (work / 'safety-tests.list').read_text().splitlines()
+            state['safety'] = checked_result(phase('safety', command + ['--safety', *classes]), safety=True)
             save()
-        classes = (work / 'safety-tests.list').read_text().splitlines()
-        state['safety'] = checked_result(phase('safety', command + ['--safety', *classes]), safety=True)
-        save()
-        large = [str(java / 'bin/java'), '-Xms32m', '-Xmx96m', '-cp', classpath, 'QualifiedCommonChecks']
-        log = phase('large-genesis-96m', large + ['--method',
-                    'com.app.common.replication.CommonCertifiedOpaqueGenesisAnyEpochTest',
-                    'largeSignedGenesisHistoryStreamsWithoutRetainingAllCommands'])
-        checked_result(log)
-        for marker in ('T554_72_MIB_ORIGINAL_TWO_RSA_GENESIS_STREAMING_REPLAY_NO_READY_PASS',
-                       'T554_LARGE_CERTIFIED_HISTORY_WITNESS_DISK_BUDGET_NOT_HEAP_BUDGET_PASS'):
-            if marker not in log.read_text():
-                raise ValueError('Missing bounded-memory historical proof: ' + marker)
-        checked_result(phase('historical-prefix', command + ['--classes',
-            'com.app.common.replication.CommonHistoricalCertifiedPrefixWithTailTest',
-            'com.app.common.replication.CommonCertifiedOpaqueHistoricalReplayTest',
-            'com.app.common.replication.CommonCertifiedE2LargeColdHistoryTest']))
-        state['cold'] = {}
-        for name, method in COLD:
-            cold_command = command[:]
-            cold_command.insert(1, '-Dt554.fixture.evidence.directory=' + str(work / (name + '-evidence')))
-            if name == 'mixed-cold-full-home':
-                cold_command.insert(1, '-Dt554.verify.cold.owner.complete.return=true')
-            log = phase(name, cold_command + ['--method',
-                        'com.app.common.replication.CommonCertifiedFirstReadyE2AutomaticRecoveryTest', method])
-            state['cold'][name] = checked_result(log)
-            if name == 'unpublished-local-tail' and 'T554_PRIVATE_LOCAL_UNPUBLISHED_TAIL_COLD_REPLAY_AND_NEXT_ACK_PASS' not in log.read_text():
-                raise ValueError('Missing private-tail cold replay evidence')
-            if name == 'mixed-cold-full-home' and 'T554_COLD_LOCAL_OWNER_AUTOMATIC_MIXED_256_HOME_WAL_AND_REARMED_SNAPSHOT_MATCH_PASS' not in log.read_text():
-                raise ValueError('Missing mixed full Home evidence')
-            save()
-        state['live_local'] = {}
-        for name, method in LIVE_LOCAL:
-            live_command = command[:]
-            live_command.insert(1, '-Dt554.fixture.evidence.directory=' + str(work / (name + '-evidence')))
-            log = phase(name, live_command + ['--method',
-                        'com.app.common.replication.CommonCertifiedFirstReadyE2AutomaticRecoveryTest', method])
-            state['live_local'][name] = checked_result(log)
-            marker = ('T554_LIVE_LOCAL_POISON_PERMANENT_FENCE_REJECTED_HEALTHY_SHARD_CONTINUES'
-                      if name == 'live-local-permanent-fence' else
-                      'T554_LIVE_LOCAL_POISON_AUTHENTICATED_REPLAY_SAME_RUNTIME_NO_PEER_AND_EXPORT_PASS')
-            if marker not in log.read_text():
-                raise ValueError('Missing live LOCAL recovery evidence: ' + name)
-            save()
+            large = [str(java / 'bin/java'), '-Xms32m', '-Xmx96m', '-cp', classpath, 'QualifiedCommonChecks']
+            log = phase('large-genesis-96m', large + ['--method',
+                        'com.app.common.replication.CommonCertifiedOpaqueGenesisAnyEpochTest',
+                        'largeSignedGenesisHistoryStreamsWithoutRetainingAllCommands'])
+            checked_result(log)
+            for marker in ('T554_72_MIB_ORIGINAL_TWO_RSA_GENESIS_STREAMING_REPLAY_NO_READY_PASS',
+                           'T554_LARGE_CERTIFIED_HISTORY_WITNESS_DISK_BUDGET_NOT_HEAP_BUDGET_PASS'):
+                if marker not in log.read_text():
+                    raise ValueError('Missing bounded-memory historical proof: ' + marker)
+            checked_result(phase('historical-prefix', command + ['--classes',
+                'com.app.common.replication.CommonHistoricalCertifiedPrefixWithTailTest',
+                'com.app.common.replication.CommonCertifiedOpaqueHistoricalReplayTest',
+                'com.app.common.replication.CommonCertifiedE2LargeColdHistoryTest']))
+            state['cold'] = {}
+            for name, method in COLD:
+                cold_command = command[:]
+                cold_command.insert(1, '-Dt554.fixture.evidence.directory=' + str(work / (name + '-evidence')))
+                if name == 'mixed-cold-full-home':
+                    cold_command.insert(1, '-Dt554.verify.cold.owner.complete.return=true')
+                log = phase(name, cold_command + ['--method',
+                            'com.app.common.replication.CommonCertifiedFirstReadyE2AutomaticRecoveryTest', method])
+                state['cold'][name] = checked_result(log)
+                if name == 'unpublished-local-tail' and 'T554_PRIVATE_LOCAL_UNPUBLISHED_TAIL_COLD_REPLAY_AND_NEXT_ACK_PASS' not in log.read_text():
+                    raise ValueError('Missing private-tail cold replay evidence')
+                if name == 'mixed-cold-full-home' and 'T554_COLD_LOCAL_OWNER_AUTOMATIC_MIXED_256_HOME_WAL_AND_REARMED_SNAPSHOT_MATCH_PASS' not in log.read_text():
+                    raise ValueError('Missing mixed full Home evidence')
+                save()
+            state['live_local'] = {}
+            for name, method in LIVE_LOCAL:
+                live_command = command[:]
+                live_command.insert(1, '-Dt554.fixture.evidence.directory=' + str(work / (name + '-evidence')))
+                log = phase(name, live_command + ['--method',
+                            'com.app.common.replication.CommonCertifiedFirstReadyE2AutomaticRecoveryTest', method])
+                state['live_local'][name] = checked_result(log)
+                marker = ('T554_LIVE_LOCAL_POISON_PERMANENT_FENCE_REJECTED_HEALTHY_SHARD_CONTINUES'
+                          if name == 'live-local-permanent-fence' else
+                          'T554_LIVE_LOCAL_POISON_AUTHENTICATED_REPLAY_SAME_RUNTIME_NO_PEER_AND_EXPORT_PASS')
+                if marker not in log.read_text():
+                    raise ValueError('Missing live LOCAL recovery evidence: ' + name)
+                save()
         state['current_stage'] = 'full-physical'
         save()
         launch_physical()
