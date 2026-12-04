@@ -1,8 +1,27 @@
 # Common 主快照自动归档
 
-## 当前版本：四节点统一 Common，Order 接管连续性未过，分区索引优化待现场验证
+## 当前版本：四节点轮转已开启，十租户恢复；完整故障连续性与历史容量仍未过
 
-2026-12-04 21:38 当前结论：系统整体仍 **NO-GO**。十租户已经恢复报价和真实点价成交，Trade 双侧已完成原卷维护；Order A 正在逐台更新。长期历史容量和严格／异步持续 1,000 笔/秒、端到端 P99≤20 ms 均未验收。用户本轮明确不安排 Colima 全停及离线修盘，未清业务数据或建立平行业务环境。
+
+### 12 月 4 日 23:55 实况：现役保持运行，新候选仍未获准上线
+
+四个业务节点的真实 JVM 已统一合格 Common `3ef4f7f2…`，全部启用 256 MiB 轮转；每节点 256 角色、128 可写分区、零恢复占用，原进程无新增重启。Order A/B 的去重分区索引补丁已按精确 class 清单逐台部署，所有其他业务类、依赖和数据卷保留。B 维护的接管／回主阶段为 85.893／496.907 秒，512 对物理文件一致；完整十租户窗口仍有 NSZTCB 点价 104.9 秒、X44SDE 报价 102.8 秒间隔，保持 **NO-GO**。此前 A 的全窗口失败也保留，不能用当前正常或单租户通过覆盖。
+
+恢复后完整核账通过 22 个余额、22 个持仓、十个水位及 1,101,412 个前驱链接；A 维护后的短暂 SQL 游标落后原失败保留，同一完整检查在自行追平后重新通过。23:45 左右只读一分钟复核：十 Robot RUNNING、400 报价、78 个唯一点价成交，十租户均有成交；本次只证明当前业务正常，非长期稳定或新一轮 HA 验收。[真实角色](/Users/kong/.opentradingcore/t554-retention-20261204/status-2351/result.json) · [Order B 全租户原失败](/Users/kong/.opentradingcore/t554-retention-20261204/order-index-b-all-tenants-continuity.json) · [完整财务核对](/Users/kong/.opentradingcore/t554-retention-20261204/order-partition-index-qualified-image/financial-after-b.json)。
+
+JFR 只读采样发现 LOCAL 写入的业务重放门禁反复生成和排序整份 256 分区 DTO。Common `80756ed` 增加直接读取现任认证 census 的工厂入口，每次仍核对现行分区／Epoch／主备及原重放结果，不缓存权限；现役业务尚未接入。冻结 JAR `e58d1400…` 首次完整安全阶段 370 项执行中有一项失败：拒绝证明后的尝试次数为 2，预期 1，原资格保留 NO-GO。测试提交 `001a275` 仅隔离该单测自己的独立续租定时器，并新增注入错误唤醒的反向检查；相同 27 项在旧／新 JAR 均通过，但原失败的完整因果尚未证明。生产 JAR 完全相同，新目录正在从头运行全部门禁；本轮安全阶段已执行 371 项、零失败，三项既有外部历史跳过，完整物理阶段尚未完成。[首次失败原件](/Users/kong/.opentradingcore/t554-retention-20261204/direct-census-candidate/qualification/state.json) · [同一测试旧／新比较](/Users/kong/.opentradingcore/t554-retention-20261204/proof-rejection-scheduling-diagnostic/deterministic-fixture-v2-results.json) · [完整重跑](/Users/kong/.opentradingcore/t554-retention-20261204/direct-census-fixture-v2-candidate/qualification/state.json)。微基准中的分配／CPU 减少不能换算为 TPS 或 P99，业务性能仍未验收。
+
+Root `9a7473e` 的 GitHub 运行 `47352175308` 已失败于 Common Native：`restartedReplicaReplaysBeforeOpeningPublishedStrictReady` 断言未主动 poison 的 P001 应保留 Epoch 2，实际为 Epoch 4。失败时 P001 清单为 A 主、严格 READY；同时多个其他分区也升轮。这里的 2／4 是 **Epoch，不是重复成交次数**。测试确实重启整台 A；是否为合法额外接管并安全回主，仍缺该次独立物理字节的完整诊断，不能径直改断言或称为已修复。其余组件构建成功不覆盖核心失败；该候选不发布。[已解密的有界诊断](/Users/kong/.opentradingcore/t554-retention-20261204/github-9a-diagnostics/decrypted/common-diagnostics/processes/replica-restart-before-ready/final-manifest.txt)。
+
+归档 timer 最近于 23:50:13 触发、23:50:24 成功退出。后续干净严格历史已有实际原 WAL 回收，但初始 E2／LOCAL 历史尚未打通，自动轮转和快照 gzip 不能等同于总容量有上限。批准的检查点方向已完成一个最小修复 `eabd965`：复用已有双签、双侧独立安装、重放完成与旧轮退役校验，让接管节点也能从其 LOCAL→STRICT 检查点读回历史基线。相同真实演练文件副本在旧版明确失败、新代码通过；过时版本、损坏退役签名、两侧共享同一文件、缺失早期历史均仍拒绝。冻结 JAR 为 `8d329933364d9664de2f95f947d06545e2e074135129da3440ea4276b2c7d4c7`，使用冻结源码编译的同一最终用例重跑仍为旧 JAR 失败、新 JAR 通过。另有 14 项保留／回收单元检查通过，一项既有外部历史用例跳过。此结果仅为检查点恢复入口和离线读取，不是完整冷启动、现役回收或 GC 接线通过；未删除任何现役 WAL。[红绿原始结果](/Users/kong/.opentradingcore/t554-retention-20261204/away-checkpoint-probe/frozen-formal-readback-results.json)。
+
+按用户清理老数据的既有授权，仅删除已核实无容器挂载、进程打开或启动引用的旧 `20261129-005941/runtime/data/mysql`，实际释放约 25.26 GiB；当前模拟盘、VM 卷、身份、业务记录和所有合格 Common 物理证据保留。23:51 Mac Data 可用约 36 GiB。未停 Colima、未离线修盘，历史文件系统错误仍按用户决定延期。[清理范围及前后容量](/Users/kong/.opentradingcore/t554-retention-20261204/old-demo-1129-mysql-cleanup.json)。
+
+当前阻塞仍是完整十租户切换连续性、两项恢复候选／Linux 失败的核验、初始与 LOCAL WAL 的安全回收及压缩历史容量、严格／异步持续 1,000 笔/秒且端到端 P99≤20 ms。新候选完成完整 P0 后才考虑业务集成，不能宣布对外收尾。
+
+### 以下为当日较早阶段记录
+
+2026-12-04 21:38 当时结论：系统整体仍 **NO-GO**。十租户已经恢复报价和真实点价成交，Trade 双侧已完成原卷维护；Order A 正在逐台更新。长期历史容量和严格／异步持续 1,000 笔/秒、端到端 P99≤20 ms 均未验收。用户本轮明确不安排 Colima 全停及离线修盘，未清业务数据或建立平行业务环境。
 
 ### 现役 Common 与原卷恢复
 
@@ -21,6 +40,16 @@ Trade 两侧现已启用 256 MiB 自动轮转。21:33 进程内实读四个业�
 维护工具新增显式 `--reviewed-class-overlay` 清单，用于同一完整合格 Common 上的精确业务 class 补丁。必须核对服务、原镜像、目标镜像、Common SHA、源码 SHA，以及每一份变更文件的旧／新 SHA；额外文件、删除、依赖变更及未列明变更均拒绝。默认 Common-only 约束保持，原角色／物理 ACK／隔离／回主／一致性门禁不变。六项新检查及十三项原资格／轮转读取检查通过。Robot 修复已在原 release 分支快进为 `dd3b0de`，Root 候选将固定此实际源码，避免继续依赖错误镜像标签。
 
 证据：[Order A 原维护](/Users/kong/.opentradingcore/mac-demo-20261203-221530/ha-order-a-term-0sj0gbtd/evidence.json) · [全十租户失败原件](/Users/kong/.opentradingcore/t554-retention-20261204/order-a-v3-all-tenants-continuity.json) · [精确停顿窗口](/Users/kong/.opentradingcore/t554-retention-20261204/order-a-v3-continuity-gap-details.json) · [恢复后业务](/Users/kong/.opentradingcore/t554-retention-20261204/order-a-return-profile-2140/business-steady-three-minutes.json) · [分区索引现役兼容性](/Users/kong/.opentradingcore/t554-retention-20261204/order-runtime-linkage/result.json) · [精确镜像核对](/Users/kong/.opentradingcore/t554-retention-20261204/order-partition-index-qualified-image/build.json)。
+
+### 22:30 归档代码缺口：初始及 LOCAL 历史仍被原始恢复链直接依赖
+
+进一步对照现役相同 class 的代码，早期大文件滞留不能只归因于每轮扫描较慢。`CommonCertifiedStrictHomeHistory.compactOneRetiredStrictWal` 仅遍历 `homeSource` 的干净严格交接；`original.archived` 和 `rearmEvidence` 所代表的初始 E2／LOCAL 前缀未进入这条回收路径。初始前缀由 `CommonCertifiedFirstReadyE2Witness.reopenLocalHistory` 构造时也没有压缩归档位置，`readOriginalIntent` 仍直接打开原 `business.wal` 及旧 custody。
+
+因此，当前后续严格轮次的实际回收记录不能证明初始大 WAL 也会自动回收。不能手工删原文件，否则历史核验及某些冷恢复会失去依赖。下一步须在独立 Common 证明：双侧原始签名、物理安装与已批准的镜像检查点能支持裁掉旧依赖；需要旧历史的消费者在保留期与水位范围内仍能读回原提交字节；损坏／缺证据、未提交尾、落后投影及中断重开均继续拒绝。现有检查点验真、retirement fence／coordinator 已有基础，但完整现役接线尚未完成。本项尚无生产代码改动或通过结论。
+
+A 的索引补丁随后已完成原卷回主：112.978 秒接管阶段、663.302 秒回主阶段，512 对物理文件一致；不能据此认定恢复变快。完整十租户窗口仍有 NBZVNQ 报价 104.5 秒间隔，保留 NO-GO。恢复后十租户正常、400 报价、最近一分钟 116 笔唯一成交。完整核账的余额／持仓和 1,022,958 个前驱链接一致，但一次一致性快照中一个 SQL 资金投影游标落后，原检查保留 NO-GO；八次后续只读采样显示短暂落后 101–119 帧后自行追平，仍须用相同完整检查复核，未修改数据库或暂停 Robot。
+
+源码已同步：Root `9a7473e5f75f06263611cbd5c98d6666a84928dd` 使用 Git Data API 保持原 tree／commit SHA 上传，再以原远端头为 lease 更新分支；Robot release 为 `dd3b0de7134008195f54c8e0693d717874c10d63`。新候选 run `47352175308` 正在执行，未正式发布。
 
 ### Robot 线上回归、错误与修正
 
