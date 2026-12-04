@@ -22,6 +22,16 @@ Order 请求号容量已在两侧原配置调为 1,000,000，24 小时保留及�
 
 证据：[原完整失败](/Users/kong/.opentradingcore/t554-retention-20261204/strict-home-bounds-candidate/qualification/state.json) · [修正后定向场景](/Users/kong/.opentradingcore/t554-retention-20261204/nonempty-home-regression/claimed-predecessor-evidence-live-poison/graceful-shutdown) · [同 JAR 新一轮完整验证](/Users/kong/.opentradingcore/t554-retention-20261204/strict-home-claimed-fixture-candidate/qualification/state.json)
 
+### 完整回主时限失败与物理完成后的调度修复
+
+同 JAR 重跑的原完整 Home 场景于 12:42 未能在原 660 秒窗口完成 A 首次回主。原记录保留失败，不部署该候选：终态 250 分区严格 READY，其中 85 个已回 A；P081、P086–P090 六个处于恢复，其他待回主分区仍由 B 严格服务。A 的 33 次原进度样本持续从 LOCAL 追平推进到 Home；缺少签名／镜像的重试错误不能单独解释为数据已丢失，也不能据仍有进度追认通过。
+
+代码检查发现，LOCAL 重新成为严格副本和 Home 物理角色激活完成后，调度器移除待办，却没有像已有 retained-owner 完成路径一样唤醒合并工作线程；这些本地完成步骤不产生新 ZooKeeper 事件，后续分区可能等待下一次轮询。Common `fe17338` 仅在这两处真实完成后调用已有 `wake()`，保留单工作线程、合并队列、八个恢复槽以及全部 ACK、租约、Epoch 和签名判断，不对等待凭据的失败循环自唤醒。七项原调度单测通过；新冻结 JAR `3d2e98b049b28f10d16f6f61e710d43584ee607ee945f6f3b6cac9b35dbb0834` 正在按原断言、原时限执行双向接管和重复回主的独立物理场景，收益和完整资格尚未确认，现役未部署。
+
+12:49 原集群只读业务复查：十个 Robot、400 笔报价、五分钟 778 笔真实成交，十租户均有成交及资金记录，记账配对异常为零；结果范围为 `PASS_LIVE_BUSINESS_NOT_HA`。快照归档服务 12:41 成功退出，仍不代表所有历史可无限期自动限容。整机维护继续后置。
+
+证据：[原时限失败摘要](/Users/kong/.opentradingcore/t554-retention-20261204/strict-home-claimed-fixture-home-failure-summary.json) · [物理完成唤醒候选](/Users/kong/.opentradingcore/t554-retention-20261204/physical-completion-wake-candidate) · [原时限定向物理复测](/Users/kong/.opentradingcore/t554-retention-20261204/physical-completion-wake-focused-home/state.json) · [现役十租户复查](/Users/kong/.opentradingcore/t554-retention-20261204/business-during-home-repair.json)
+
 ### Order 分区去重快照扫描优化：独立开发，尚未部署
 
 现役代码每次生成／安装一个分区的请求号快照，都会遍历整台节点的记录。已将分区索引作为原记录的派生引用维护，保留原全局请求身份冲突检查、签名过期处理及完全相同的快照字段；新的空分区操作不再扫描其他分区。Order `a5465e3` 的冻结完整模块编译及 11 项相关测试通过，涵盖暂存释放、跨品种身份、分区安装、历史跨分区复用、旧过期帧、并发其他分区写入与 WireFormat。后续 `3c775c5` 避免重复复制已复制的恢复行，并复用已存在的分区桶，冻结完整模块的同 11 项回归及同预算百万条容量检查也已通过。
