@@ -45,4 +45,5 @@ com.app.common.replication.CertifiedSignedWalEvidenceVerifierTest
 com.app.common.replication.CommonCertifiedStrictCrashPrefixTest
 com.app.common.replication.CommonCertifiedE2LargeColdHistoryTest
 com.app.common.replication.CommonPartitionRecoveryIndexTest
+com.app.common.replication.ZkNodeScopedControlPlaneTest
 com.app.common.replication.CommonCertifiedIndependentWitnessWatchTest

@@ -1,6 +1,20 @@
 # Common 主快照自动归档
 
-## 最新候选：后台证明完成后唤醒原控制线程，尚未取得完整 P0
+## 当前候选：每个已核验分区独立唤醒，完整资格仍在执行
+
+进一步增加了“一份物理证明已成功、同批另一份仍被挂起”的固定顺序用例。`a01ff06`／`0036ab88…` 仍只在整个 Future 结束后通知控制线程，已核验的分区未能在 1.5 秒内进入原授权批次。该候选的独立完整测试于 16:18 被明确终止并保留 NO-GO／中断原因，未执行其剩余门禁，不写作完整物理测试失败或通过；十租户业务进程没有停止。
+
+Common `f216ce7` 改为每个分区的原签名核验成功、正向缓存实际接收该证明后，就调用原合并控制唤醒；不等待同批其他分区。原控制线程完成原授权批次安装后，即使清单 generation 未变，只要已认证的 READY 分区数发生变化，也通知原恢复线程继续。两处都是调度提示：尚未核验的分区继续被排除，失败／过期 Watch／断开的旧会话不能触发授权，全部物理 ACK、签名、Epoch、隔离与 15 秒租约规则保持原样。
+
+35 项相关检查通过。随后将异步测试的等待条件收紧为同时观察“原授权已安装”和“恢复线程已收到提示”，避免测试线程抢在提示执行前读计数；最终控制层 24 项重新执行全部通过。同一份最终编译测试 class 在三个 JAR 上对照：无完成通知版本失败三项，整批完成通知版本仅在新独立推进场景失败，新分区通知版本四项全部通过；拒绝证明不产生立即重试循环。新完整安全清单也纳入该控制层测试类。
+
+最终冻结 JAR 为 `d048f4cd22f3a149735a53a0498d8b6952156cdceaaa807d80b1f712e4231fcc`，新资格目录 `partition-proof-wake-candidate` 从头执行全部检查，不复用不同 JAR 的资格。旧业务镜像继续运行，尚未构建或部署新的 Common-only 业务替换镜像。此前 `0036ab88…` 的中断返回定向场景已通过，但耗时约八分十六秒，不能据局部唤醒测试宣称完整恢复已变快；`d048f4cd…` 的实际恢复时间和完整结果仍待测。
+
+16:02 只读磁盘观察：四节点原始业务 WAL 约 10.4 GiB，累计提交索引约 4.1 GiB；最大旧轮原始 WAL 为 284,033,361 字节，超过 256 MiB。存在快照／其他 gzip 文件及少量压缩 WAL，不等于活跃大分区和全部历史已实现长期限容。本轮继续保留业务数据，禁止用手工删除代替 Common 回收验收。
+
+证据：[整批通知缺口原回归](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-partial-progress-red.log) · [旧独立测试终止记录](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-wake-superseded-private-qualification.json) · [35 项检查](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-partition-progress-targeted-tests.log) · [最终控制层 24 项](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-partition-progress-reviewed-control-tests.log) · [同 class 三版本对照](/Users/kong/.opentradingcore/t554-retention-20261204/partition-proof-completion-final-same-class/comparison.json) · [当前完整资格](/Users/kong/.opentradingcore/t554-retention-20261204/partition-proof-wake-candidate/qualification/state.json) · [当前中断返回定向验证](/Users/kong/.opentradingcore/t554-retention-20261204/partition-proof-wake-interrupted-home/state.json) · [现役磁盘观察](/Users/kong/.opentradingcore/t554-retention-20261204/live-storage-during-proof-wake-qualification.json)。
+
+## 前一候选：后台证明整批完成后唤醒原控制线程，未取得完整 P0
 
 Common `a01ff06` 修复另一处独立调度缺口：异步物理证明完成后，原控制线程没有得到通知，必须等待定时续租才能将新分区加入原认证批次。现在仅在核验成功／分区正向证明取得进展后，于 Future 完成时调用已有合并 `wake()`；仍由原续租流程重新检查完整证明、会话、Watch、Epoch 与租约，再安装授权。失败、取消、旧会话及过期 Watch 不触发立即重试。没有新线程、计时器、证书、恢复协议，也没有修改物理 ACK 或 15 秒租约。
 
