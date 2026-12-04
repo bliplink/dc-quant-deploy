@@ -1,5 +1,17 @@
 # Common 主快照自动归档
 
+## 最新候选：后台证明完成后唤醒原控制线程，尚未取得完整 P0
+
+Common `a01ff06` 修复另一处独立调度缺口：异步物理证明完成后，原控制线程没有得到通知，必须等待定时续租才能将新分区加入原认证批次。现在仅在核验成功／分区正向证明取得进展后，于 Future 完成时调用已有合并 `wake()`；仍由原续租流程重新检查完整证明、会话、Watch、Epoch 与租约，再安装授权。失败、取消、旧会话及过期 Watch 不触发立即重试。没有新线程、计时器、证书、恢复协议，也没有修改物理 ACK 或 15 秒租约。
+
+定向对照使用完全相同的已冻结测试 class：设定十秒周期，释放真实测试证明后，旧 `b4bb039f…` 在 1.5 秒内仍缺少新授权，两种原控制路径均失败；新版本两种路径均及时完成。另检验拒绝的证明不会生成立即重试循环，保持该分区不可用和其他分区可用。34 项相关检查通过，零失败、零跳过。最终冻结 JAR 为 `0036ab8874a88bb1345bb17fce5382b0be67f820f736d2f8b6c328c04d9905a9`，与已审阅编译类核对；正在从头执行完整资格和原中断返回的定向物理复测，**未部署现役**。局部唤醒测试不能代替整套恢复速度或交易 P99。
+
+此前索引回收场景的间歇失败另有测试预期值问题：失败现场的异常录制在 15 秒内捕获 278 次旧测试重新打开已回收原始 WAL；此前同一个业务循环已通过正式 Registry 读出压缩历史。轮转测试现在在原 E2 严格 ACK 的 after-commit apply 后保存原已确认业务镜像，保留 B 对原双份 WAL／签名的独立审计、旧原件的捕获与两侧比较，以及回主后的新 quorum 提交和双方冷重启。新增确定顺序用例先做两次真实当前历史读取，再等双方实际回收原 WAL，最后才发起 Home 业务探针。相同产品 JAR、相同时限下，旧预期读取失败，修正后全部检查通过。第一次编写该延迟用例时漏掉回收前读取计数，绿色预期变体也失败；原失败保留，补上真实读取后才得到有效红／绿对照，没有伪造计数或删掉断言。
+
+原 `b4bb039f…` 完整资格已于 15:38 正式 NO-GO：24 个 Native 场景一项失败，原中断返回的 660 秒 Home 窗口也失败。截止清单中 124 个 A Home 已严格 READY、128 个 B Home 已严格 READY，另四个分区恢复未完成。事后离线可核验这四个分区的旧严格 Epoch 证明，不代表它们当时已完成新轮激活；清单先采集、随后结束各进程和复制磁盘证据，不能把后来出现的投票倒推为截止前可用。所有失败保持原样，当前调度修复的完整结果仍待验证。
+
+证据：[同 class 新旧 JAR 对照](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-completion-final-same-class/comparison.json) · [34 项检查](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-wake-reviewed-tests.log) · [原始文件回收顺序红／绿对照](/Users/kong/.opentradingcore/t554-retention-20261204/rotation-ack-oracle-regression-reviewed/state.json) · [新候选完整资格](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-wake-candidate/qualification/state.json) · [原中断返回定向物理复测](/Users/kong/.opentradingcore/t554-retention-20261204/control-proof-wake-interrupted-home/state.json)。
+
 ## 2026-12-04 15:00 当前结论：一致发布读取修复仍在完整资格检查
 
 用户本轮明确保持服务运行，Colima 离线修盘后置；未停全机、清数据或部署未合格候选。现役 Order 仍为 `2ea538d6…`，Trade 为原 `b7b33c83…`，完整 Home 和长期容量验收均未完成。
@@ -13,6 +25,16 @@
 14:24 业务复查为 NO-GO：十租户仍有成交，资金分录配对零异常，但 NBZVNQ 的 Robot 降级，只有九个 Robot 正常补价。该租户报告 `ORDER_COMMON_CANCEL_TRADE_RELEASE_NOT_CERTIFIED`／`TRADE_PREPARED_BUSINESS_COMMIT_FAILED`。14:59 用现有做市账户对其一笔旧报价走正常认证撤单，24.95 ms 返回成功，订单从活动列表消失；该单成功不能证明 Robot 的其余撤单或整个租户已恢复，继续保留降级状态与异常诊断。
 
 证据：[旧候选整轮失败](/Users/kong/.opentradingcore/t554-retention-20261204/physical-completion-wake-candidate/qualification/state.json) · [同 class 新旧 JAR 比较](/Users/kong/.opentradingcore/t554-retention-20261204/paired-publication-fixed-api-regression/comparison.json) · [中断返回定向物理复测](/Users/kong/.opentradingcore/t554-retention-20261204/paired-publication-interrupted-home/state.json) · [新候选完整资格](/Users/kong/.opentradingcore/t554-retention-20261204/paired-publication-candidate/qualification/state.json) · [正常撤单诊断](/Users/kong/.opentradingcore/t554-retention-20261204/trade-cancel-exception-diagnostic/latest-normal-cancel-result.json)。
+
+### 本轮完整门禁再次失败，现役十租户已恢复
+
+新 `b4bb039f…` 在完整 Native 门禁中通过了上一轮失败的连续轮转／两轮历史保留，但 `retiredCumulativeIndexRebasesWithLiveVotersAndColdReplay` 又缺少 `a-home-business-proof`；完整 Home 的原 660 秒窗口也再次失败。两处均保留原断言、原时限与原失败，候选不能部署。现场仍没有更换任何业务进程。单独启用既有控制诊断的同一个索引场景连续三次通过，不追认整轮资格；继续核对间歇性故障中控制授权与物理 WAL 激活之间的等待，尚未证明新的根因。
+
+正常认证撤单诊断之后，NBZVNQ 的现有 Robot 重试补回 40 笔报价。随后五分钟只读业务核对为 `PASS_LIVE_BUSINESS_NOT_HA`：十租户、十个 Robot、400 笔报价、866 笔唯一成交、资金分录配对零异常。该恢复过程包含前述一笔人工发起的正常做市账户撤单，不能写成完全无人介入的故障验收。异常栈诊断只在私有文件保留原始录制，对外仅提取静态前缀、类型与栈；Java 异常构造事件本身不证明业务请求已抛出失败。
+
+完整财务游标检查首次因未取得完整查询证据而 NO-GO。保留原 120 秒失败后，用相同只读事务和全部原一致性条件作独立诊断，工具等待上限设为 360 秒，实际 77.927 秒完成：22 余额、22 持仓、十个游标、560,223 个前驱链接均一致；没有放宽财务判据或修改服务超时。15:10:50 原快照归档服务成功退出；Colima 数据盘随后可用 123,692,048,384 字节。归档执行成功与该次财务通过都不能替代失败的 Common 故障门禁或证明长期容量有上限。
+
+证据：[本轮 Native 原日志](/Users/kong/.opentradingcore/t554-retention-20261204/paired-publication-physical/native-faults.log) · [本轮 Home 原日志](/Users/kong/.opentradingcore/t554-retention-20261204/paired-publication-physical/home-faults.log) · [三次独立诊断](/Users/kong/.opentradingcore/t554-retention-20261204/paired-index-control-debug/state.json) · [十租户恢复后业务](/Users/kong/.opentradingcore/t554-retention-20261204/business-after-nbzvnq-retry.json) · [财务原失败](/Users/kong/.opentradingcore/t554-retention-20261204/financial-after-nbzvnq-retry.json) · [同条件完整财务诊断](/Users/kong/.opentradingcore/t554-retention-20261204/financial-after-nbzvnq-diagnostic.json) · [诊断时间范围](/Users/kong/.opentradingcore/t554-retention-20261204/financial-after-nbzvnq-diagnostic-meta.json)。
 
 ## 2026-12-04 现场回主参数缺陷：修复及重新资格检查
 
