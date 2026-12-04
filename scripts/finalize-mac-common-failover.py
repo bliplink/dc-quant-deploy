@@ -676,16 +676,21 @@ def main():
             wal_reclaim['successive_rotations'] = verify_successive_wal_reclaim(evidence_root / "successive-wal-rotations")
         if "retiredCumulativeIndexRebasesWithLiveVotersAndColdReplay" in poison_source.read_text():
             scenarios.append("retired-index-compaction")
+            delayed_probe = "rotationBusinessProbeUsesAcknowledgedImageAfterOriginalWalReclaim" in poison_source.read_text()
             for marker in ("T554_RETIRED_CUMULATIVE_INDEX_BOTH_ORIGINAL_HEAD_VOTES_REBASED_PASS",
                            "T554_RETIRED_INDEX_ACTUAL_REGISTRY_READ_DURING_WAL_RECLAIM_PASS",
                            "T554_RETIRED_INDEX_AUTOMATIC_STRICT_RAW_RECLAIM_BOTH_AUTHENTICATED_HISTORIES_PRESERVED_PASS",
                            "T554_RETIRED_INDEX_COMPACTED_HISTORY_BOTH_PHYSICAL_VOTERS_RESTART_REPLAY_AND_NEW_QUORUM_ACK_PASS",
                            "T554_RETIRED_INDEX_AUTOMATIC_STRICT_WAL_ROTATION_WITH_LIVE_VOTERS_PASS"):
-                if len(re.findall(r"^[.]*" + marker + "$", log, re.M)) != 1:
+                if len(re.findall(r"^[.]*" + marker + "$", log, re.M)) != (2 if delayed_probe else 1):
                     raise ValueError("Retired cumulative index lacks original votes, archive reads or cold strict commits")
             if wal_reclaim is None:
                 raise ValueError("Retired index compaction cannot replace the original WAL rotation gate")
             wal_reclaim['retired_commit_index'] = verify_retired_index_compaction(evidence_root / "retired-index-compaction")
+            if delayed_probe:
+                scenarios.append("delayed-rotation-business-probe")
+                wal_reclaim['delayed_business_probe'] = verify_retired_index_compaction(
+                    evidence_root / "delayed-rotation-business-probe")
         for scenario in scenarios:
             directory = evidence_root / scenario
             for required in ("DemoSvrA.log", "DemoSvrB.log", "final-manifest.txt"):

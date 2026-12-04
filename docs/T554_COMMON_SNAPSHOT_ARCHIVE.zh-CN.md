@@ -1,8 +1,20 @@
 # Common 主快照自动归档
 
-## 当前候选：分区唤醒回归通过，完整回主超时，禁止部署
+## 当前候选：有界清单解析复用，完整资格重新执行中
 
-17:25，`f216ce7`／`d048f4cd…` 的正常完整 Home 场景未能在原 660 秒内达到 `a-bound-home-strict`，已明确失败。原测试终态清单为 251 严格 READY、194 个 READY 分区在原 Home；P066–P070 停在 E5 RECOVERING，两侧及见证仍存活。截止前最后一份只读观察为 249 严格 READY／192 Home，与稍后保留的终态清单分别记录，不能把关闭过程中的后续进展追认为按时通过。此前通过的中断返回、独立分区唤醒和 WAL 回收场景均保留，但不能替代本次完整失败。Native 其余用例继续完成收集，协调器尚未收束；不构建、不部署该候选。
+Common `c4d76553fb431011443a51512aa9c88817cde6f9` 只优化纯文本清单解析：保留原单份快速命中，增加最多十六份已通过完整规范格式核对的不可变结果，按完整字符串比较、淘汰旧项；标识符按原 `[A-Za-z0-9_.-]{1,96}` 做等价 ASCII 扫描，减少临时正则对象。该缓存不保存任何租约、签名、证明结论或授权，原会话、Watch、版本、物理证明和 ACK 检查不变。未调整十五秒租约、旧主隔离、恢复时序或完整用例时限。
+
+50 项定向检查通过。新检查覆盖全部 UTF-16 单字符、长度边界及空值与原正则的等价性；交替历史清单在旧版本实际失败，新版本通过，同时验证不可变结果、真实 String 哈希碰撞、非规范头、非法状态和非 ASCII 标识符继续拒绝。完全相同的最终探针 class／输入在旧、新冻结 JAR 上比较：800 次交替读取八份 256 分区清单，分配量由 340,601,824 降至 41,912 字节、线程 CPU 由 100.694 降至 0.402 ms；800 份不同清单由 341,631,144 降至 234,098,312 字节、CPU 由 128.492 降至 88.242 ms。它只是解析微基准，不能换算成集群回主时间或交易吞吐／P99。
+
+冻结 JAR：`3ef4f7f29ff91b1baf4173c185636d774582ee21f48362a089b0b75ba5e940d8`。`manifest-parse-candidate` 于 17:45:51 从头运行全部资格，不复用不同 JAR 的检查；新物理结果目录为 `manifest-parse-physical`。现役 Order／Trade 未更换。上一轮明确失败和原日志均保留；下面的阶段通过记录不代表完整资格通过。
+
+原完整 Native 最终执行 25 项，一项在证据保存时失败：新增延迟业务探针与原索引压缩用例共用同一目录。测试修正 `fada6ad` 给延迟场景单独目录，保持禁止覆盖原签名；两项在同一 JVM、同一证据根目录下均通过。发布读取器要求两轮通过标记，并分别校验两份原始 WAL、双侧签名投票、压缩索引、实际历史读取和冷启动回执，不接受只保留一份结果。两份独立物理证据核验通过，发布资格单元检查八项通过。此修正仅消除测试输出冲突，不能抹去原回主超时。
+
+证据：[原始解析回归失败](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-optimization/original-parser-red.log) · [50 项定向检查](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-optimization/optimized-parser-targeted-tests.log) · [同探针对照](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-optimization/final-comparison.json) · [两场景同 JVM 验证](/Users/kong/.opentradingcore/t554-retention-20261204/fixture-evidence-isolation-pair/state.json) · [两份物理证据核对](/Users/kong/.opentradingcore/t554-retention-20261204/fixture-evidence-isolation-pair/physical-evidence-verification.json) · [新完整资格](/Users/kong/.opentradingcore/t554-retention-20261204/manifest-parse-candidate/qualification/state.json)。
+
+## 前一候选：分区唤醒回归通过，完整回主超时，禁止部署
+
+17:25，`f216ce7`／`d048f4cd…` 的正常完整 Home 场景未能在原 660 秒内达到 `a-bound-home-strict`，已明确失败。原测试终态清单为 251 严格 READY、194 个 READY 分区在原 Home；P066–P070 停在 E5 RECOVERING，两侧及见证仍存活。截止前最后一份只读观察为 249 严格 READY／192 Home，与稍后保留的终态清单分别记录，不能把关闭过程中的后续进展追认为按时通过。此前通过的中断返回、独立分区唤醒和 WAL 回收场景均保留，但不能替代本次完整失败。17:43:20 协调器收束为 NO-GO，Native 25 项中另有一项证据保存冲突，修正与独立验证见上；不构建、不部署该候选。
 
 正在对同一冻结 JAR、原完整 Home 用例做有限 JFR 诊断，保留原断言和时限，采样对象仅为独立 Common 测试 JVM。源码复核同时发现恢复调度仍将部分 Home 发起排在整批 LOCAL rearm 之后；这是待验证的串行阶段线索，不视为完整根因，也未据此直接改恢复规则。没有更换或停止现役业务进程。
 
