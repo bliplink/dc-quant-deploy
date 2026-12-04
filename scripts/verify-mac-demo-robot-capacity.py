@@ -76,6 +76,8 @@ def common_release_identity(root, *, qualified_common_images=None):
                         common_fault_result=qualified["physical_result"],
                         qualified_common_images=str(Path(qualified_common_images).resolve(strict=True)),
                         qualified_common_images_sha256=hashlib.sha256(Path(qualified_common_images).read_bytes()).hexdigest(),
+                        runtime_images={kind: {"image": row["image"], "application_base": row["base"]}
+                                        for kind, row in images["images"].items()},
                         qualification_sha256=images["qualification_sha256"])
     return identity
 

@@ -1,5 +1,19 @@
 # Common 主快照自动归档
 
+## 2026-12-04 15:00 当前结论：一致发布读取修复仍在完整资格检查
+
+用户本轮明确保持服务运行，Colima 离线修盘后置；未停全机、清数据或部署未合格候选。现役 Order 仍为 `2ea538d6…`，Trade 为原 `b7b33c83…`，完整 Home 和长期容量验收均未完成。
+
+上一候选 Common `fe17338`／`3d2e98b0…` 的定向重复 Home 虽通过，随后完整资格仍为 **NO-GO**：被中断的返回节点未在原 660 秒窗口内完成 Home；24 项 Native 场景还存在一项跨多次轮转重开旧历史失败。失败记录保留，不用定向通过替代整轮资格，不扩大租约或验收窗口。
+
+进一步发现控制读取可能把一次发布的 manifest 与另一次发布的分区索引拼在一起：读取两者之间，其他分区的正常发布改变了 ZooKeeper ZXID，导致本分区被误判为发布断裂。Common `a71c268` 将现有读取改为有界的一致配对读取，实际客户端核对同一发布的 ZXID，消费端沿用原会话、命名空间、版本及分区签名判据；持续无法读到一致配对或证据被改写仍拒绝。没有增加恢复协议、证书、写通道或放宽 ACK／隔离校验。
+
+同一个真实 ZooKeeper 回归测试 class，旧 `3d2e98b0…` 失败，新冻结 JAR `b4bb039fd2d4f9c352701d88cdada0a0573fd0fcedfac19a3a0d3a117294ed6a` 通过；31 项针对性测试通过。原中断返回场景的定向物理复测也已完成：真实终止返回中的 A，经只读等待见证后自动恢复 256 Home，256 组 WAL 与快照均相等。新 JAR 正在重新执行全部独立资格检查，当前 342 项安全检查通过（另三项既有外部历史跳过）、两类分区隔离、四类冷启动及前两类在线 LOCAL 检查通过；完整 Native 与双向重复 Home 尚待完成。**仍未取得 P0，不构建或部署业务替换镜像。**
+
+14:24 业务复查为 NO-GO：十租户仍有成交，资金分录配对零异常，但 NBZVNQ 的 Robot 降级，只有九个 Robot 正常补价。该租户报告 `ORDER_COMMON_CANCEL_TRADE_RELEASE_NOT_CERTIFIED`／`TRADE_PREPARED_BUSINESS_COMMIT_FAILED`。14:59 用现有做市账户对其一笔旧报价走正常认证撤单，24.95 ms 返回成功，订单从活动列表消失；该单成功不能证明 Robot 的其余撤单或整个租户已恢复，继续保留降级状态与异常诊断。
+
+证据：[旧候选整轮失败](/Users/kong/.opentradingcore/t554-retention-20261204/physical-completion-wake-candidate/qualification/state.json) · [同 class 新旧 JAR 比较](/Users/kong/.opentradingcore/t554-retention-20261204/paired-publication-fixed-api-regression/comparison.json) · [中断返回定向物理复测](/Users/kong/.opentradingcore/t554-retention-20261204/paired-publication-interrupted-home/state.json) · [新候选完整资格](/Users/kong/.opentradingcore/t554-retention-20261204/paired-publication-candidate/qualification/state.json) · [正常撤单诊断](/Users/kong/.opentradingcore/t554-retention-20261204/trade-cancel-exception-diagnostic/latest-normal-cancel-result.json)。
+
 ## 2026-12-04 现场回主参数缺陷：修复及重新资格检查
 
 第一轮候选 `041f133`／`2ea538d6…` 于 09:34 完成全部独立资格检查，但业务集成后发现此前未覆盖的**非空中间严格 Epoch**。Order B 维护时的回主观察停在 169/256；后续实读两侧实际角色均为 256，写角色为 A 212、B 44，零恢复占用，十租户仍在报价成交。它保持严格双副本服务，但没有达到规定的 Home 128/128，不能报告滚动更新或稳定性验收完成。两侧 Order 与见证为 `2ea538d6…`；Trade 两侧仍为原 `b7b33c83…`。Order A 的轮转阈值为零，Order B／Trade 两侧为 256 MiB，尚未完成统一配置。
@@ -39,6 +53,18 @@ Order 请求号容量已在两侧原配置调为 1,000,000，24 小时保留及�
 原压测入口默认绑定首次安装的 `common-release.env`。保留这个默认检查和原始安装记录，为下撤单、真实成交、多租户／多品种及 Robot 持续流量入口增加显式 `--qualified-common-images /绝对路径/images.json`：沿用现有完整资格读取器检查 JAR、源码版本、物理 seal、原业务基础镜像、命名空间和资格记录 SHA；实际四个业务容器必须同为该清单的 Common-only 镜像，并分别核对容器内 JAR 字节，见证也必须匹配，不能混用维护期间的版本白名单。报告同时记录新版本和最初安装版本，分区复制通道的源码说明取自本轮已验证源码。该参数不修改 ACK 策略、角色、数据或原安装记录。
 
 四项新升级压测校验和 39 项相关容量回归通过。用现役 Order 已升级／Trade 仍原版的真实混合镜像做只读反例，新入口按预期拒绝，未创建压测账户或启动压力流量。待新 Common 完整 P0、原集群逐台恢复和资金验收通过后，才能用新清单开测；没有新的 TPS／P99 结果。相关证据：[升级入口回归](/Users/kong/.opentradingcore/t554-retention-20261204/qualified-pressure-inventory-tests.log) · [容量回归](/Users/kong/.opentradingcore/t554-retention-20261204/qualified-pressure-capacity-tests.log) · [真实混合版本拒绝](/Users/kong/.opentradingcore/t554-retention-20261204/qualified-pressure-live-rejection.json)。
+
+### 架构核对：轮转与恢复仍存在耦合和适用范围限制
+
+以下结论来自当前 `fe17338` 源码核对，未据此改动恢复或回收判据，实际延迟影响仍待持续流量测量：
+
+- 常规 WAL 轮转复用 `stageWalRotation → COOPERATIVE_SWAP`：备节点在 Home 主节点仍存活时发起下一 Epoch，双方退休旧存储、重放并签署新镜像，之后再自动归还 Home。上一 JAR 已通过的轮转场景中，P000 从原 E2 前进到 E4 后回 A。这使日志轮转承担角色切换和状态重建成本；功能门禁通过不等于其交易停顿符合 P99 目标。
+- 节点仅在 `homes` 为空时考虑退役 WAL 压缩与轮转；维护扫描还要求全部分区严格 READY。因此一个分区长期等待恢复，可能延迟同一节点其他已安全恢复分区的 WAL 维护。已有分区独立恢复授权并未自动消除这处维护调度耦合；后续必须用“保持一个分区恢复，另一个分区实际压缩／回收”验证，且继续保留该分区的双物理凭据与引用水位校验。
+- `strictReplicaWalBytesForRotation` 在客户端策略为异步时返回零，当前自动轮转仅适用于严格客户端策略。本机 Demo 正在运行严格策略，不能据此宣称异步策略也已长期自动限容。异步下的正常轮转必须处理仍未复制的本地确认尾部；不能直接删掉策略检查，将正常维护变成已确认交易丢失。
+
+当前顺序是先完成本轮 Common 完整资格与原卷恢复，再测健康稳态和跨轮转窗口的成交延迟、拒单、报价间隔及数据一致性。常规分段与故障选主的职责如何分离，需要以该测量和已批准的签名检查点回收约束形成具体方案，继续按独立 Common 门禁验证。
+
+源码定位：[维护选择及全局条件](/Users/kong/Documents/Codex/otc-simulation-release-20261126/sources/common/src/main/java/com/app/common/replication/CommonCertifiedWitnessedReturnRunner.java:318) · [轮转复用角色交换](/Users/kong/Documents/Codex/otc-simulation-release-20261126/sources/common/src/main/java/com/app/common/replication/CommonCertifiedFailoverCoordinator.java:279) · [异步策略轮转范围](/Users/kong/Documents/Codex/otc-simulation-release-20261126/sources/common/src/main/java/com/app/common/replication/CommonCertifiedNodeRuntime.java:1664)。
 
 ### 认证日志载荷移除：源码已提交，现役未部署
 

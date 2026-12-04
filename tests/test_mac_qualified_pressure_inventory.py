@@ -15,8 +15,8 @@ class QualifiedPressureInventoryTest(unittest.TestCase):
     def fixture(self):
         root = Path('/fixture/mac-demo-20261203-221530')
         images = {'common_sha256': 'c' * 64, 'qualification_sha256': 'd' * 64,
-                  'images': {'order': {'image': 'sha256:' + 'a' * 64},
-                             'trade': {'image': 'sha256:' + 'b' * 64}}}
+                  'images': {'order': {'image': 'sha256:' + 'a' * 64, 'base': 'sha256:' + 'e' * 64},
+                             'trade': {'image': 'sha256:' + 'b' * 64, 'base': 'sha256:' + 'f' * 64}}}
         voters = [{'Name': '/' + root.name + '-' + kind + '-' + slot + '-hostready',
                    'Id': kind + slot, 'Image': images['images'][kind]['image'],
                    'State': {'Running': True}}
@@ -81,6 +81,8 @@ class QualifiedPressureInventoryTest(unittest.TestCase):
                 self.assertEqual(qualified['physical_result'], row['common_fault_result'])
                 self.assertEqual(original['common_sha256'], row['original_common_sha256'])
                 self.assertEqual(images['qualification_sha256'], row['qualification_sha256'])
+                self.assertEqual(images['images']['order']['base'], row['runtime_images']['order']['application_base'])
+                self.assertEqual(images['images']['trade']['image'], row['runtime_images']['trade']['image'])
                 self.assertEqual(original, release)
                 self.assertEqual(original, identify(root))
 
