@@ -83,6 +83,8 @@ def main():
     parser.add_argument('generation', type=Path)
     parser.add_argument('candidate', type=Path)
     parser.add_argument('images', type=Path)
+    parser.add_argument('--previous-images', type=Path,
+                        help='Fully qualified Common-only overlay inventory currently in use')
     parser.add_argument('--resume', type=Path,
                         help='Observe an existing replacement and continue the untouched witness')
     args = parser.parse_args()
@@ -102,6 +104,11 @@ def main():
     fresh = runpy.run_path(str(HERE / 'mac-demo-fresh.py'))
     release = fresh['env_pairs'](root / 'common-release.env')
     images = json.loads(args.images.read_text())
+    previous = None
+    if args.previous_images:
+        previous, _ = runpy.run_path(str(HERE / 'qualify-mac-common-candidate.py'))[
+            'require_previous_common_images'](root, args.previous_images, release['common_sha256'])
+    previous_sha = previous['common_sha256'] if previous else release['common_sha256']
     digest = qualification['common_sha256']
     if (not fresh['verified_common_release'](release) or digest == release['common_sha256']
             or images['status'] != 'BUILT_COMMON_ONLY_NOT_DEPLOYED_BUSINESS_ACCEPTANCE_REQUIRED'
@@ -129,14 +136,15 @@ def main():
         with backup.open('x') as file:
             json.dump(record, file, indent=2)
     else:
-        fresh['require_witness_runtime_storage'](root, release['common_sha256'])
+        fresh['require_witness_runtime_storage'](root, previous_sha)
     expected_witnesses = {kind: digest if record and any(
         row['service'] == kind and row.get('replacement_id') for row in record['participants'])
-        else release['common_sha256'] for kind in fresh['SERVICES']}
+        else previous_sha for kind in fresh['SERVICES']}
     # Both identities are anchored in the complete qualification and original
     # maintenance evidence above. Keep every existing strict/ACK/storage check.
     runpy.run_path(str(HERE / 'verify-mac-demo-robot-capacity.py'))['require_strict_demo'](
-        root, witness_common_sha256=expected_witnesses)
+        root, witness_common_sha256=expected_witnesses,
+        approved_common_shas={release['common_sha256'], previous_sha})
     plans = []
     for kind, service in fresh['SERVICES'].items():
         name = root.name + '-' + kind + '-witness'
@@ -155,7 +163,8 @@ def main():
             old = original
         image = images['images'][kind]['image']
         base = images['images'][kind]['base']
-        if not re.fullmatch(r'sha256:[a-f0-9]{64}', image) or old['Image'] != base:
+        expected_old = previous['images'][kind]['image'] if previous else base
+        if not re.fullmatch(r'sha256:[a-f0-9]{64}', image) or old['Image'] != expected_old:
             raise ValueError('Witness image no longer matches the original service base')
         new_image = json.loads(read('docker', 'image', 'inspect', image))[0]
         labels = new_image['Config']['Labels']
@@ -168,7 +177,7 @@ def main():
             raise ValueError('Target witness has different Common bytes')
         for slot in ('a', 'b'):
             voter = root.name + '-' + kind + '-' + slot + '-hostready'
-            if read('docker', 'exec', voter, 'sha256sum', path).split()[0] != release['common_sha256']:
+            if read('docker', 'exec', voter, 'sha256sum', path).split()[0] not in {release['common_sha256'], previous_sha}:
                 raise ValueError('Upgrade witnesses before replacing any original voter')
         if prior:
             current = inspect(prior['replacement_id'])

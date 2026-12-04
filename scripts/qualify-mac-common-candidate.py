@@ -115,6 +115,29 @@ def require_complete_qualification(candidate, results):
     return state
 
 
+def require_previous_common_images(root, images_file, original_common):
+    """Validate the preceding Common-only build before resuming deployment.
+    This release inventory grants no partition role or recovery authority."""
+    images = json.loads(images_file.resolve(strict=True).read_text())
+    candidate = Path(images['candidate']).resolve(strict=True)
+    state_file = candidate / 'qualification/state.json'
+    state = json.loads(state_file.read_text())
+    qualified = require_complete_qualification(candidate, Path(state['physical_result']))
+    if (images.get('status') != 'BUILT_COMMON_ONLY_NOT_DEPLOYED_BUSINESS_ACCEPTANCE_REQUIRED'
+            or images.get('generation') != root.name
+            or images.get('previous_common_sha256') != original_common
+            or images.get('common_sha256') != qualified['common_sha256']
+            or images.get('common_revision') != qualified['common_revision']
+            or images.get('qualification_sha256') != sha(state_file)
+            or set(images.get('images', {})) != {'order', 'trade'}):
+        raise ValueError('Previous Common images lack their complete exact-JAR qualification')
+    for kind, row in images['images'].items():
+        plan = json.loads((root / f'common/config-hostready/{kind}/A/voter-launch.json').read_text())
+        if (row.get('base') != plan['image'] or not re.fullmatch(r'sha256:[a-f0-9]{64}', row.get('image', ''))):
+            raise ValueError('Previous Common image changed the original application base')
+    return images, qualified
+
+
 def isolation_result(work, name):
     proof = checked_result(work / (name + '.log'))
     if proof['executed'] != 1:

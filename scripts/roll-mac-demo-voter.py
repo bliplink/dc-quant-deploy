@@ -167,6 +167,41 @@ def physical_hashes(container, service, physical, survivor, local_rows, strict_r
     return hashes
 
 
+def require_repairable_strict_return(failed, current, generation, service, slot, fault,
+                                   old, survivor, original_lease, survivor_lease, previous_common):
+    """Resume a deployment only; Common still owns every role transition.
+    A non-Home placement is eligible only at the exact strict intermediate
+    epoch of this failed return, with both original processes still alive."""
+    initial, local = failed.get('initial', {}), failed.get('survivor_local', {})
+    if (failed.get('stage') != 'failed' or not failed.get('failure')
+            or failed.get('generation') != generation or failed.get('service') != service
+            or failed.get('slot') != slot or failed.get('fault') != fault
+            or failed.get('common_sha256') != previous_common
+            or failed.get('replacement_id') != old['Id'] or failed.get('survivor_id') != survivor['Id']
+            or failed.get('survivor_lease') != survivor_lease
+            or not original_lease or not survivor_lease or original_lease == survivor_lease
+            or any(not row['State']['Running'] or row.get('RestartCount') for row in (old, survivor))
+            or set(current) != {f'P{i:03d}' for i in range(256)}
+            or initial.keys() != current.keys() or local.keys() != current.keys()):
+        raise RuntimeError('Failed return no longer identifies the same live strict physical pair')
+    peer = 'B' if slot == 'A' else 'A'
+    for partition, row in current.items():
+        home = 'A' if int(partition[1:]) < 128 else 'B'
+        before, degraded = initial[partition], local[partition]
+        expected_home_epoch = before['epoch'] + 2 + (home == slot)
+        home_position = row['primary'] == service + home and row['epoch'] == expected_home_epoch
+        intermediate = (home == slot and row['primary'] == service + peer
+                        and row['epoch'] == before['epoch'] + 2)
+        if (before['state'] != 'READY' or before['policy'] != 'STRICT_QUORUM'
+                or before['primary'] != service + home or before['replica'] != service + ('B' if home == 'A' else 'A')
+                or degraded != dict(state='READY', policy='LOCAL_DURABLE_ASYNC', primary=service + peer,
+                                    replica=service + slot, epoch=before['epoch'] + 1)
+                or row['state'] != 'READY' or row['policy'] != 'STRICT_QUORUM'
+                or not (home_position or intermediate)
+                or {row['primary'], row['replica']} != {service + 'A', service + 'B'}):
+            raise RuntimeError('Repair cannot accept an unready, unrelated or unreplicated partition')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("generation", type=Path)
@@ -186,6 +221,10 @@ def main():
     parser.add_argument("--replacement-image", help="Use a reviewed application overlay with the exact original Common and shared JARs")
     parser.add_argument("--qualified-common", type=Path,
                         help="Allow only this fully qualified Common candidate in a Common-only image replacement")
+    parser.add_argument("--previous-images", type=Path,
+                        help="Fully qualified Common-only overlays currently running")
+    parser.add_argument("--repair-return", type=Path,
+                        help="Replace a known failed return after all partitions regained real strict replication")
     parser.add_argument("--common-wal-rotation-bytes", type=int,
                         help="Configure qualified Common rotation; nonzero requires an upgraded physical peer")
     args = parser.parse_args()
@@ -205,6 +244,10 @@ def main():
         raise RuntimeError("A Common upgrade requires its exact replacement image")
     if args.common_wal_rotation_bytes is not None and (not args.qualified_common or args.resume):
         raise RuntimeError("Rotation changes require a fresh qualified Common rollout")
+    if args.previous_images and not args.qualified_common:
+        raise RuntimeError("Previous overlays require a fully qualified target Common")
+    if args.repair_return and (not args.previous_images or args.resume or args.robot_traffic or args.business_mode):
+        raise RuntimeError("Repair requires preceding qualified images and a separate physical rollout")
     os.umask(0o077)
     with (root.parent / ".mac-demo-fresh.lock").open("a") as lock:
         try:
@@ -235,6 +278,10 @@ def exercise(root, generation, kind, slot, args):
         if qualified["common_sha256"] == original_common:
             raise RuntimeError("Use the original application rollout for an unchanged Common JAR")
     common = qualified["common_sha256"] if qualified else original_common
+    previous_images = previous_qualified = None
+    if args.previous_images:
+        previous_images, previous_qualified = runpy.run_path(str(HERE / "qualify-mac-common-candidate.py"))[
+            "require_previous_common_images"](root, args.previous_images, original_common)
     # All witnesses are upgraded before the first mixed-version voter return.
     # Existing storage ownership checks remain mandatory, including read-only
     # voter subpaths. This command never replaces or grants a witness itself.
@@ -292,10 +339,12 @@ def exercise(root, generation, kind, slot, args):
             return
         config = json.loads(read("docker", "image", "inspect", derived))[0]["Config"]
         labels = config.get("Labels") or {}
-        is_common_upgrade = bool(qualified and labels.get("dc.common.jar.sha256") == common)
+        overlay_qualification = previous_qualified if previous_images and derived == previous_images['images'][kind]['image'] else qualified
+        is_common_upgrade = bool(overlay_qualification
+                                 and labels.get("dc.common.jar.sha256") == overlay_qualification['common_sha256'])
         if is_common_upgrade:
             if (labels.get("dc.demo.common.upgrade.base") != image
-                    or labels.get("dc.common.revision") != qualified["common_revision"]):
+                    or labels.get("dc.common.revision") != overlay_qualification["common_revision"]):
                 raise RuntimeError("Common replacement does not identify its exact original image and qualified revision")
             original_config = json.loads(read("docker", "image", "inspect", image))[0]["Config"]
             if any(config.get(key) != original_config.get(key)
@@ -312,7 +361,7 @@ def exercise(root, generation, kind, slot, args):
                 and not re.fullmatch("[a-f0-9]{64}", application_patch))):
             raise RuntimeError("Application overlay does not identify its exact approved base and change")
         for key, jar in (("common_sha256", "com.app.common"), ("shared_sha256", "com.app.dc")):
-            expected = common if is_common_upgrade and key == "common_sha256" else image_meta.get(key)
+            expected = overlay_qualification['common_sha256'] if is_common_upgrade and key == "common_sha256" else image_meta.get(key)
             path = f"/srv/dc/dc/{svc}/lib/{jar}-mac-demo.jar"
             if running_container:
                 result = read("docker", "exec", running_container, "sha256sum", path)
@@ -330,7 +379,8 @@ def exercise(root, generation, kind, slot, args):
                 or container == witness_name and not qualified and item["Image"] != image
                 or item["Config"]["Labels"].get("otc.mac.demo.generation") != generation
                 or not retired_input and common_sha(container, svc) not in
-                ({original_common, common} if qualified and container != witness_name else {common})):
+                ({original_common, common} | ({previous_qualified['common_sha256']} if previous_qualified else set())
+                 if qualified and container != witness_name else {common})):
             raise RuntimeError("All three exact Common processes must be healthy before injecting a fault")
         verify_overlay(item["Image"], None if retired_input else container)
     replacement_image = old["Image"]
@@ -457,6 +507,23 @@ def exercise(root, generation, kind, slot, args):
             record["survivor_local_observed_after_failed_poll_at"] = datetime.now().astimezone().isoformat()
         record.pop("failure", None)
         initial = saved_initial
+    elif args.repair_return:
+        repair = args.repair_return.resolve(strict=True)
+        if (repair.name != 'evidence.json' or repair.parent.parent != root
+                or not repair.parent.name.startswith(f'ha-{kind}-{slot.lower()}-{args.fault}-')):
+            raise RuntimeError('Repair requires the original failed return in this exact generation')
+        failed = json.loads(repair.read_text())
+        retained_id = failed.get('original_id', '')
+        retained = inspect(retained_id) if re.fullmatch(r'[a-f0-9]{64}', retained_id) else None
+        if (not retained or retained['State']['Running']
+                or retained['State']['ExitCode'] != failed.get('old_exit_code')
+                or retained['Config']['Labels'].get('otc.mac.demo.generation') != generation):
+            raise RuntimeError('Original retired voter changed after the failed return')
+        require_repairable_strict_return(failed, initial, generation, svc, slot, args.fault,
+                                        old, survivor, original_lease, survivor_lease,
+                                        previous_qualified['common_sha256'])
+        record['repair_of_failed_return'] = str(repair)
+        record['repair_evidence_sha256'] = hashlib.sha256(repair.read_bytes()).hexdigest()
     elif not original_lease or not survivor_lease or original_lease == survivor_lease or not all(
             ready(row, home(p), "B" if home(p) == "A" else "A", "STRICT_QUORUM") for p, row in initial.items()):
         raise RuntimeError("The real cluster must start with two independent leases and all 256 Home positions strict")

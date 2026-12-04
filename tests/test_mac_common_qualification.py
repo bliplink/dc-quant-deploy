@@ -60,6 +60,33 @@ class QualificationResultTest(unittest.TestCase):
 
 
 class CompleteReleaseCheckTest(unittest.TestCase):
+    def test_previous_overlay_requires_original_base_and_unchanged_complete_qualification(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            candidate, results, state = self.fixture(root)
+            images = dict(status='BUILT_COMMON_ONLY_NOT_DEPLOYED_BUSINESS_ACCEPTANCE_REQUIRED',
+                          generation=root.name, previous_common_sha256='f' * 64,
+                          common_sha256=state['common_sha256'], common_revision=state['common_revision'],
+                          candidate=str(candidate), qualification_sha256=QUALIFY['sha'](candidate / 'qualification/state.json'),
+                          images={})
+            for kind in ('order', 'trade'):
+                plan = root / f'common/config-hostready/{kind}/A/voter-launch.json'
+                plan.parent.mkdir(parents=True)
+                plan.write_text(json.dumps(dict(image='sha256:' + 'b' * 64)))
+                images['images'][kind] = dict(base='sha256:' + 'b' * 64, image='sha256:' + 'c' * 64)
+            inventory = root / 'images.json'
+            inventory.write_text(json.dumps(images))
+            self.assertEqual(images, QUALIFY['require_previous_common_images'](root, inventory, 'f' * 64)[0])
+            for key, value in [('generation', 'another'), ('common_revision', 'd' * 40),
+                               ('previous_common_sha256', 'd' * 64), ('qualification_sha256', 'd' * 64)]:
+                inventory.write_text(json.dumps({**images, key: value}))
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    QUALIFY['require_previous_common_images'](root, inventory, 'f' * 64)
+            inventory.write_text(json.dumps(images))
+            (candidate / 'common-tested-class-bytes.jar').write_bytes(b'changed')
+            with self.assertRaises(ValueError):
+                QUALIFY['require_previous_common_images'](root, inventory, 'f' * 64)
+
     def fixture(self, directory):
         candidate, results = directory / 'candidate', directory / 'physical'
         work = candidate / 'qualification'

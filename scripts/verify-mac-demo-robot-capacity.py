@@ -61,7 +61,7 @@ def common_release_identity(root):
             "client_ack_policy": release.get("client_ack_policy", "STRICT_QUORUM")}
 
 
-def require_client_ack_policy(root, release):
+def require_client_ack_policy(root, release, approved_common_shas=None):
     selected = FRESH["selected_client_ack_policy"](
         release, release.get("client_ack_policy", "STRICT_QUORUM"))
     names = [f"{root.name}-{service}-{slot}-hostready" for service in ("order", "trade") for slot in "ab"]
@@ -71,7 +71,8 @@ def require_client_ack_policy(root, release):
     for voter, name in zip(voters, names):
         labels = voter["Config"]["Labels"]
         if (voter["Name"] != "/" + name or not voter["State"]["Running"]
-                or labels.get("dc.common.jar.sha256") != release["common_sha256"]
+                or labels.get("dc.common.jar.sha256") not in (
+                    {release["common_sha256"]} if approved_common_shas is None else approved_common_shas)
                 or labels.get("otc.common.client_ack_policy", "STRICT_QUORUM") != selected):
             raise RuntimeError("Physical voter identity or client confirmation label differs from this release")
         options = []
@@ -88,7 +89,7 @@ def require_client_ack_policy(root, release):
     return selected
 
 
-def require_strict_demo(root, check_space=True, *, witness_common_sha256=None):
+def require_strict_demo(root, check_space=True, *, witness_common_sha256=None, approved_common_shas=None):
     active = subprocess.check_output(
         ["docker", "inspect", "-f", '{{index .Config.Labels "com.docker.compose.project"}}',
          "dc-saas-gateway", "dc-saas-mysql", "dc-saas-robotsvr"], text=True, timeout=20).splitlines()
@@ -97,7 +98,7 @@ def require_strict_demo(root, check_space=True, *, witness_common_sha256=None):
     release = FRESH["env_pairs"](root / "common-release.env")
     if active != [root.name] * 3 or not FRESH["verified_common_release"](release):
         raise RuntimeError("The exact verified Mac Demo must be active")
-    require_client_ack_policy(root, release)
+    require_client_ack_policy(root, release, approved_common_shas)
     FRESH["require_witness_runtime_storage"](root, release["common_sha256"]
                                              if witness_common_sha256 is None else witness_common_sha256)
     if FRESH["read"]("uname", "-s") != "Darwin" or FRESH["read"]("docker", "context", "show") != "colima":

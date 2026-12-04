@@ -4,6 +4,7 @@ import runpy
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
 
@@ -11,6 +12,37 @@ SEAL = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/finaliz
 
 
 class PhysicalEvidenceSealTest(unittest.TestCase):
+    def test_intermediate_strict_history_must_match_real_wal_and_original_ack(self):
+        verify = SEAL['verify_nonempty_strict_home_predecessor']
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload = bytes((12, 34, 56))
+            raw = struct.pack('>IqqII', 0x43425731, 4, 1, 3,
+                              zlib.crc32(struct.pack('>qq', 4, 1) + payload)) + payload
+            digest = hashlib.sha256(payload).hexdigest()
+            ack = root / 'a-intermediate-strict-ack'
+            ack.write_text('epoch=4 quorumDurable=true\nsequence=1\nsha256=' + digest + '\n')
+            history = root / 'b-intermediate-strict-history-proof'
+            history.write_text('partition=P128 originalEpoch=4 currentEpoch=5\nsequence=1\nsha256='
+                               + digest + '\nregistry=actual originalQuorumAck=true replayedBeforeHomeWrite=true\n')
+            for side, node in (('a', 'DemoSvrA'), ('b', 'DemoSvrB')):
+                old = root / ('data-' + side) / 'DemoSvr' / node / 'P128/epoch-4'
+                (old / 'commit-index').mkdir(parents=True)
+                (old / 'business.wal').write_bytes(raw)
+                (old / 'commit-index/commits.wal').write_bytes(b'checked separately by metadata tests')
+            # Isolate the new cross-artifact audit. Existing cumulative-format
+            # tests and the physical Java RSA drill remain mandatory.
+            with patch.dict(verify.__globals__, cumulative_record_metadata=lambda *a: [(1, hashlib.sha256(raw).hexdigest())]):
+                verify(root)
+                physical = root / 'data-b/DemoSvr/DemoSvrB/P128/epoch-4/business.wal'
+                physical.write_bytes(raw[:-1] + b'x')
+                with self.assertRaises(ValueError):
+                    verify(root)
+                physical.write_bytes(raw)
+                history.write_text(history.read_text().replace('currentEpoch=5', 'currentEpoch=4'))
+                with self.assertRaises(ValueError):
+                    verify(root)
+
     def test_retired_index_requires_original_votes_full_history_and_cold_commit(self):
         # Byte-format audit only; these dummy signatures cannot qualify P0.
         import gzip

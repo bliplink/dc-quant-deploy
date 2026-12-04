@@ -42,6 +42,8 @@ def main():
     parser.add_argument('generation', type=Path)
     parser.add_argument('candidate', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--previous-images', type=Path,
+                        help='Original fully qualified Common-only overlay inventory already in use')
     args = parser.parse_args()
     candidate = args.candidate.resolve(strict=True)
     state_file = candidate / 'qualification/state.json'
@@ -61,6 +63,10 @@ def main():
     release = fresh['env_pairs'](root / 'common-release.env')
     if not fresh['verified_common_release'](release):
         raise ValueError('The running generation has no verified original Common release')
+    previous = None
+    if args.previous_images:
+        previous, _ = runpy.run_path(str(HERE / 'qualify-mac-common-candidate.py'))[
+            'require_previous_common_images'](root, args.previous_images, release['common_sha256'])
     digest = qualification['common_sha256']
     if digest == release['common_sha256']:
         raise ValueError('Common is unchanged; retain the existing images')
@@ -87,9 +93,15 @@ def main():
             raise ValueError('Expected the original immutable service image')
         for slot in ('a', 'b'):
             live = json.loads(read('docker', 'inspect', f'{root.name}-{kind}-{slot}-hostready'))[0]
-            if (not live['State']['Running'] or live['Image'] != base
+            accepted = {base} | ({previous['images'][kind]['image']} if previous else set())
+            if (not live['State']['Running'] or live['Image'] not in accepted
                     or live['Config']['Labels'].get('otc.mac.demo.generation') != root.name):
                 raise ValueError('Running business images differ; review application overlays before a Common replacement')
+            expected_common = release['common_sha256'] if live['Image'] == base else previous['common_sha256']
+            live_common = read('docker', 'exec', live['Id'], 'sha256sum',
+                              f'/srv/dc/dc/{service}/lib/com.app.common-mac-demo.jar').split()[0]
+            if live_common != expected_common:
+                raise ValueError('Running previous overlay differs from its qualified Common bytes')
         path = f'/srv/dc/dc/{service}/lib/com.app.common-mac-demo.jar'
         libraries = read('docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'sh', base,
                          '-c', 'find "$1/lib" -maxdepth 1 -name "com.app.common*.jar" -print',

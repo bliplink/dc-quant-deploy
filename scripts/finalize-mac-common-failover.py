@@ -124,6 +124,44 @@ def verify_live_role_census(directory):
         raise ValueError("Returned Common voters did not retain independent stable live processes")
 
 
+def verify_nonempty_strict_home_predecessor(directory):
+    """Audit the genuine intermediate quorum commit and returned registry read.
+    This only checks artifacts from the preceding physical Java fault drill."""
+    ack = (directory / 'a-intermediate-strict-ack').read_text().splitlines()
+    if (len(ack) != 3 or ack[0] != 'epoch=4 quorumDurable=true'
+            or not re.fullmatch(r'sequence=[1-9][0-9]*', ack[1])
+            or ack[2] != 'sha256=' + hashlib.sha256(bytes((12, 34, 56))).hexdigest()):
+        raise ValueError('Missing original intermediate strict quorum ACK')
+    sequence = int(ack[1].split('=')[1])
+    history = (directory / 'b-intermediate-strict-history-proof').read_text().splitlines()
+    if history != ['partition=P128 originalEpoch=4 currentEpoch=5', ack[1], ack[2],
+                   'registry=actual originalQuorumAck=true replayedBeforeHomeWrite=true']:
+        raise ValueError('Returned Home registry did not read the original intermediate strict commit')
+    copies = []
+    for side, node in (('a', 'DemoSvrA'), ('b', 'DemoSvrB')):
+        old = directory / ('data-' + side) / 'DemoSvr' / node / 'P128/epoch-4'
+        raw = (old / 'business.wal').read_bytes()
+        cursor, count = 0, 0
+        while cursor < len(raw):
+            if len(raw) - cursor < 28:
+                raise ValueError('Truncated intermediate strict WAL')
+            magic, epoch, seq, size, crc = struct.unpack_from('>IqqII', raw, cursor)
+            payload = raw[cursor + 28:cursor + 28 + size]
+            if (magic != 0x43425731 or epoch != 4 or seq != count + 1
+                    or payload != bytes((12, 34, 56)) or size != 3
+                    or zlib.crc32(struct.pack('>qq', epoch, seq) + payload) != crc):
+                raise ValueError('Changed intermediate strict WAL coordinates or payload')
+            cursor += 28 + size
+            count += 1
+        records = cumulative_record_metadata((old / 'commit-index/commits.wal').read_bytes(),
+                                             4, 'P128', {'DemoSvrA', 'DemoSvrB'})
+        if (count < sequence or not records or records[-1] != (count, hashlib.sha256(raw).hexdigest())):
+            raise ValueError('Intermediate quorum ACK lacks its original complete committed prefix')
+        copies.append(raw)
+    if copies[0] != copies[1]:
+        raise ValueError('Intermediate strict predecessor physical copies differ')
+
+
 def cumulative_record_metadata(raw, epoch, partition, nodes, rebased_head=None, certificates=None):
     """Check the actual model and chain after Java's RSA verification.
     This metadata audit cannot authorize a commit, an ACK or READY."""
@@ -669,6 +707,11 @@ def main():
                     raise ValueError("Common graceful shutdown did not retain its original physical exit")
                 if "LOCAL_DURABLE_ASYNC" not in (directory / "r-first-ack.txt").read_text():
                     raise ValueError("Common survivor did not continue durably before graceful voter return")
+                if 'intermediate-strict-write' in poison_source.read_text():
+                    marker = 'T554_NONZERO_STRICT_REARM_HOME_ORIGINAL_QUORUM_ACK_REPLAY_PASS'
+                    if len(re.findall(r'^[.]*' + marker + '$', log, re.M)) != 1:
+                        raise ValueError('Missing nonempty strict predecessor Home replay gate')
+                    verify_nonempty_strict_home_predecessor(directory)
             if scenario.startswith("normal-dual-async"):
                 receipt = (directory / "a-local-acked-before-peer").read_text().strip()
                 expected_head = 65 if scenario.startswith("normal-dual-async-pipeline-64") else 2
