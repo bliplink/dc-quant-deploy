@@ -3,6 +3,26 @@
 ## 当前版本：四节点轮转已开启，十租户恢复；完整故障连续性与历史容量仍未过
 
 
+### 12 月 5 日 00:02 新故障：Trade 恢复拖慢业务，当前重新 NO-GO
+
+00:02 真实业务复核失败：十租户仅三个 Robot 保持活跃，120 报价，最近一分钟仅两个租户有实际成交；随后状态波动到五个活跃，不能继续引用 23:45 的十租户通过结果。四个业务容器没有退出、重启或新 OOM。进程内核对 Order 两侧仍为 256 角色／128 写分区；Trade A 为 250 角色／124 写分区，B 为 252／126，P009、P126 写入已隔离，P086、P100、P116、P189 正在恢复，原资金与 ACK 校验继续拒绝不安全写入。
+
+Trade 两侧各有四个 Home 恢复在途。现场线程栈证明 A 正在为恢复再次扫描原严格 WAL，B 在既有业务恢复应用中逐条清理租户的 RocksDB 临时去重索引；单次维护 tick 持续数分钟。部分查询还在一个分区缺席时拒绝整份 census，扩大业务影响。VM 7 GiB swap 全满、可用内存约 2.5 GiB，CPU 压力偏高；尚不将资源压力认定为唯一原因。
+
+优先现役恢复，已经仅取消本机独立候选验收的四个自有进程，保留此前 371 项安全通过及后续阶段原记录。取消属于主动释放资源，不是完整资格通过，也不掩盖前一轮真实断言失败。没有重启现役业务、Colima 或删除原 WAL、修改签名／Epoch／租约／资金检查。新候选仍不部署，十租户完全恢复和核账前不追加现役故障演练。
+
+证据：[业务原失败](/Users/kong/.opentradingcore/t554-retention-20261204/business-20261205-0002.json) · [原 JVM 角色](/Users/kong/.opentradingcore/t554-retention-20261204/incident-0004-roles/result.json) · [恢复线程字段](/Users/kong/.opentradingcore/t554-retention-20261204/incident-0006-worker/result.json) · [主动取消独立验收的范围](/Users/kong/.opentradingcore/t554-retention-20261204/qualification-cancelled-for-live-incident-001.json)。
+
+### 00:25：原进程恢复完整角色；索引优化开始受控部署
+
+00:18 按既有授权正常暂停同一 Robot 容器，原容器退出码 143、没有删除业务记录。00:23 四个原业务进程自行恢复 256 角色／128 写分区／零恢复占用，未重启节点。随后完整只读核账通过 22 余额、22 持仓、十水位、1,358,966 个前驱链接。该结果证明本次原卷恢复收敛，原长时中断仍为 NO-GO；Robot 暂停期间不能宣称十租户持续成交。
+
+Trade `6bd8032` 只优化原有一次性去重索引：清理一个租户时用两个前缀范围的原子 WriteBatch，代替持有共享索引锁逐条扫描、逐条删除；每租户计数仍由原写入和恢复路径重建，不引入新的恢复或资金证明。新镜像 `11a271176db8fecfc1061f87fe8abadde99e2d7a1182b5f2279648ebac599aad` 对比原基线的 314 个业务／依赖文件，精确只变更一个 `TradeExecutionReceiptIndex.class`，原内部类、Common `3ef4f7f2…`、Shared、其他类和配置均不变。13 项原有及新增回归在实际镜像 JDK／依赖中通过；另用约 96 MiB 堆实际保留 105 万条成交回执与 105 万条终态记录并清理临时索引，通过跨租户隔离。这些均不是交易 TPS／P99 或 HA 通过结论。
+
+沿用已合格 Common 开始逐台更新 Trade A，A 未恢复全部双副本前不更换 B；完整核账后再启动原 Robot。Common 直接 census 候选及检查点候选仍未集成，此次应用更新不更换 Common 或放宽物理 ACK／15 秒租约／隔离。
+
+[暂停记录](/Users/kong/.opentradingcore/t554-retention-20261204/robot-controlled-pause-20261205-0020.json) · [原进程恢复角色](/Users/kong/.opentradingcore/t554-retention-20261204/incident-0025-roles/result.json) · [核账](/Users/kong/.opentradingcore/t554-retention-20261204/incident-0025-financial.json) · [精确镜像清单](/Users/kong/.opentradingcore/t554-retention-20261204/trade-index-range-clear/image/reviewed-classes.json) · [百万容量与隔离](/Users/kong/.opentradingcore/t554-retention-20261204/trade-index-range-clear/isolation-and-capacity/proof.json) · [A 本次维护进度](/Users/kong/.opentradingcore/mac-demo-20261203-221530/ha-trade-a-term-6l51wx2_/evidence.json)。
+
 ### 12 月 4 日 23:55 实况：现役保持运行，新候选仍未获准上线
 
 四个业务节点的真实 JVM 已统一合格 Common `3ef4f7f2…`，全部启用 256 MiB 轮转；每节点 256 角色、128 可写分区、零恢复占用，原进程无新增重启。Order A/B 的去重分区索引补丁已按精确 class 清单逐台部署，所有其他业务类、依赖和数据卷保留。B 维护的接管／回主阶段为 85.893／496.907 秒，512 对物理文件一致；完整十租户窗口仍有 NSZTCB 点价 104.9 秒、X44SDE 报价 102.8 秒间隔，保持 **NO-GO**。此前 A 的全窗口失败也保留，不能用当前正常或单租户通过覆盖。
