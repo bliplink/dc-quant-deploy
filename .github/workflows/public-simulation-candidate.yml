@@ -207,6 +207,34 @@ jobs:
           generation="$(find "$RUNNER_TEMP/t554-install" -maxdepth 1 -type d -name 'sim-demo-*' -printf '%f' 2>/dev/null || true)"
           if [[ ! "$generation" =~ ^sim-demo-[0-9]{8}-[0-9]{6}$ ]]; then exit 0; fi
           mkdir "$RUNNER_TEMP/simulation-diagnostics"
+          # Archive query failures must retain their phase, not just READY=0.
+          sudo journalctl -u "opentradingcore-snapshot-archive@${generation}-ready.service" \
+            -n 100 --no-pager > "$RUNNER_TEMP/simulation-diagnostics/snapshot-archive.log" || true
+          # Keep RPC outcome scalars from the browser that actually failed.
+          # Never export its credentials, session, customer/order identifiers or screenshots.
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP'])
+          outcomes = []
+          for index, path in enumerate(sorted(root.glob('simulation-browser-*/funded-maker-acceptance.json')), 1):
+              try:
+                  result = json.loads(path.read_text())
+                  attempts = []
+                  for row in result.get('orderAttempts', []):
+                      reply = row.get('reply') or {}
+                      values = {key: reply[key] for key in ('code', 'timedOut', 'durationMs')
+                                if isinstance(reply.get(key), (int, float, bool))}
+                      code = reply.get('code')
+                      if isinstance(code, str) and code.lstrip('-').isdigit() and len(code) <= 8:
+                          values['code'] = int(code)
+                      attempts.append(values)
+                  outcomes.append({'probe': index, 'settledOrders': len(result.get('legs', [])),
+                                   'failed': bool(result.get('error')), 'attempts': attempts})
+              except (OSError, ValueError, TypeError):
+                  outcomes.append({'probe': index, 'unreadable': True})
+          (root / 'simulation-diagnostics/browser-outcomes.json').write_text(json.dumps(outcomes))
+          PY
           if [[ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' dc-saas-mysql 2>/dev/null)" == "$generation" ]]; then
             # Aggregate states only. Never export user identities, requests or credentials.
             docker exec -i dc-saas-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -NB dc' \

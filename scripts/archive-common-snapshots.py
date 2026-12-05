@@ -12,6 +12,7 @@ import base64
 import fcntl
 import gzip
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -281,6 +282,14 @@ def ready_partitions(address, namespace, service):
         raise ValueError("expected the original Common namespace")
     partitions = {f"P{number:03d}" for number in range(256)}
     cli = ["dc-saas-zookeeper", "zkCli.sh", "-server", address]
+    phase = "manifest"
+
+    def unavailable(reason):
+        # Diagnose a deferred batch without exporting ZooKeeper payloads,
+        # session tokens or exception text. Failure still grants no work.
+        print(json.dumps({"event": "ARCHIVE_READINESS_UNAVAILABLE", "service": service,
+                          "phase": phase, "reason": reason}), file=sys.stderr)
+        return set()
 
     def zoo(command, path):
         return subprocess.check_output(
@@ -293,11 +302,12 @@ def ready_partitions(address, namespace, service):
         assignments = [line.split("|") for line in zoo("get", f"{path}/manifest")
                        if re.match(r"^P[0-9]{3}\|", line)]
         if len(assignments) != len(partitions) or {row[0] for row in assignments} != partitions:
-            return set()
+            return unavailable("MANIFEST_PARTITIONS_INCOMPLETE")
         if any(len(row) < 6 or not re.fullmatch(r"[1-9][0-9]*", row[1]) or row[2] == row[3]
                or any(not re.fullmatch(r"[A-Za-z0-9_.-]+", node) for node in row[2:4])
                for row in assignments):
-            return set()
+            return unavailable("MANIFEST_ASSIGNMENT_INVALID")
+        phase = "leases"
         leases, = (line[1:-1].split(", ") for line in zoo("ls", f"{path}/leases")
                    if re.fullmatch(r"\[[A-Za-z0-9_., -]*\]", line))
         healthy = [row for row in assignments if row[4:6] == ["STRICT_QUORUM", "READY"]
@@ -308,6 +318,7 @@ def ready_partitions(address, namespace, service):
                    if f"poison-{part}-{owner}" in leases]
         if not notices:
             return ready
+        phase = "poison-notices"
         commands = "".join(f"get {path}/leases/{notice}\n" for notice, *_ in notices)
         output = subprocess.check_output(
             ["docker", "exec", "-i", *cli], input=commands + "quit\n",
@@ -327,8 +338,8 @@ def ready_partitions(address, namespace, service):
                     or not 0 < int(fields[3]) < int(epoch)):
                 ready.discard(part)
         return ready
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return set()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return unavailable(type(error).__name__)
 
 
 def main():

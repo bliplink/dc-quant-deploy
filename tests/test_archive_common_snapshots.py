@@ -10,12 +10,29 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+import io
+import json
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/archive-common-snapshots.py"
 
 
 class ArchiveCommonSnapshotsTest(unittest.TestCase):
+    def test_readiness_failure_reports_phase_without_control_payload_or_exception_text(self):
+        helper = runpy.run_path(str(SCRIPT))
+        manifest = '\n'.join(f'P{i:03d}|2|A|B|STRICT_QUORUM|READY' for i in range(256))
+        for replies, phase, reason in [
+                ([subprocess.TimeoutExpired(['secret-client-token'], 12)], 'manifest', 'TimeoutExpired'),
+                ([manifest, subprocess.CalledProcessError(1, ['private-session'])], 'leases', 'CalledProcessError'),
+                (['private-unexpected-payload'], 'manifest', 'MANIFEST_PARTITIONS_INCOMPLETE')]:
+            with self.subTest(phase=phase, reason=reason), \
+                    patch.object(subprocess, 'check_output', side_effect=replies), \
+                    patch.object(sys, 'stderr', io.StringIO()) as stderr:
+                self.assertEqual(set(), helper['ready_partitions']('127.0.0.1:2181', '/otc/demo', 'order'))
+                self.assertEqual({'event': 'ARCHIVE_READINESS_UNAVAILABLE', 'service': 'order',
+                                  'phase': phase, 'reason': reason}, json.loads(stderr.getvalue()))
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
