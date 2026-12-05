@@ -42,7 +42,8 @@ services:
       - --port=${MYSQL_PORT:-33306}
       - --bind-address=127.0.0.1
       - --innodb-buffer-pool-size=512M
-      - --binlog-expire-logs-seconds=${MYSQL_BINLOG_EXPIRE_LOGS_SECONDS:-2592000}
+      - --binlog-expire-logs-seconds=${MYSQL_BINLOG_EXPIRE_LOGS_SECONDS:-86400}
+      - --max-binlog-size=${MYSQL_MAX_BINLOG_SIZE:-134217728}
       - --max-connections=300
     volumes:
       - ${DEPLOY_ROOT}/data/mysql:/var/lib/mysql

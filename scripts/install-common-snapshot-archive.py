@@ -55,7 +55,15 @@ subprocess.run(['systemctl', 'is-active', '--quiet', unit + '.timer'], check=Tru
 result = subprocess.check_output(['systemctl', 'show', unit + '.service',
     '--property=Result', '--value'], text=True).strip()
 if result != 'success': raise SystemExit('Initial snapshot archive pass failed')
-print(json.dumps({'timer': unit + '.timer', 'status': 'ACTIVE_INITIAL_PASS'}))
+# A successful process can have skipped every partition (for example a wrong
+# ZooKeeper port). Verify the installed address/namespace, not only exit=0.
+import runpy
+archive = runpy.run_path('/usr/local/libexec/opentradingcore/archive-common-snapshots.py')
+counts = {service: len(archive['ready_partitions'](p['zookeeper'], p['namespace'], service))
+          for service in archive['SERVICES']}
+if not all(counts.values()):
+    raise SystemExit('Archive timer installed but original voter readiness is unavailable: ' + str(counts))
+print(json.dumps({'timer': unit + '.timer', 'status': 'ACTIVE_INITIAL_PASS', 'ready_partitions': counts}))
 '''
 
 
@@ -86,7 +94,8 @@ def payload(generation, address, mountpoint, endpoint):
     service = service.replace('/var/lib/docker/volumes/%i/_data', docker_root + '/volumes/%i/_data')
     conf = (f'OTC_ARCHIVE_ZOOKEEPER={address}\nOTC_ARCHIVE_NAMESPACE=/otc/{generation}\n'
             f'DOCKER_HOST={endpoint}\nOTC_ARCHIVE_RETIRED_EPOCHS=true\n')
-    return {'volume': volume, 'volumePath': mountpoint, 'files': {
+    return {'volume': volume, 'volumePath': mountpoint, 'zookeeper': address,
+            'namespace': '/otc/' + generation, 'files': {
         '/usr/local/libexec/opentradingcore/archive-common-snapshots.py':
             (ROOT / 'scripts/archive-common-snapshots.py').read_text(),
         '/etc/systemd/system/opentradingcore-snapshot-archive@.service': service,

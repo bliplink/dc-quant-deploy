@@ -41,8 +41,8 @@ HA_SOURCE_AUTH = "/srv/dc/data/t554-source-auth"
 HA_PEER = "/srv/dc/data/t554-peer"
 HA_WITNESS_SETTINGS = "/run/common-witness"
 DOCKER_LOG_OPTIONS = ("--log-driver", "json-file", "--log-opt", "max-size=50m", "--log-opt", "max-file=5")
-MIN_DOCKER_FREE_BYTES = 2 * 1024 ** 3
-MIN_HOST_FREE_BYTES = 8 * 1024 ** 3
+MIN_DOCKER_FREE_BYTES = 8 * 1024 ** 3
+MIN_HOST_FREE_BYTES = 32 * 1024 ** 3
 
 
 def run(*args, capture=False, **options):
@@ -805,6 +805,12 @@ def main():
     if maker_budget_setting in admin_environment:
         maker_settings[maker_budget_setting] = admin_environment[maker_budget_setting]
     original_env = update_properties(original_env, maker_settings)
+    # This single-host simulation has no binlog replication/PITR consumer.
+    # Keep its database-managed history bounded in time across fresh installs.
+    original_env = update_properties(original_env, {
+        "MYSQL_BINLOG_EXPIRE_LOGS_SECONDS": "21600",
+        "MYSQL_MAX_BINLOG_SIZE": "134217728",
+    })
     # Carry forward the reviewed running quotas when replacing this Demo.
     # Keep credentials and namespace settings sourced from the template.
     for service, key in (("gateway", "GW_CPU_LIMIT"), ("mdsvr", "MDSVR_CPU_LIMIT"),

@@ -57,6 +57,7 @@ class SnapshotArchiveInstallationTest(unittest.TestCase):
             volume.mkdir()
             target = root / 'installed/script.py'
             request = {'volume': GEN + '-ready', 'volumePath': str(volume),
+                       'zookeeper': '127.0.0.1:23181', 'namespace': '/otc/' + GEN,
                        'files': {str(target): 'original archiver\n'}}
             real_path = type(root)
             def host_path(value):
@@ -65,7 +66,10 @@ class SnapshotArchiveInstallationTest(unittest.TestCase):
             with patch.object(sys, 'stdin', io.StringIO(json.dumps(request))), \
                     patch.object(pathlib, 'Path', side_effect=host_path), \
                     patch.object(subprocess, 'run', run), \
-                    patch.object(subprocess, 'check_output', return_value='success\n'):
+                    patch.object(subprocess, 'check_output', return_value='success\n'), \
+                    patch.object(runpy, 'run_path', return_value={
+                        'SERVICES': ('OrderSvr', 'TradeSvr'),
+                        'ready_partitions': Mock(return_value=set(range(256)))}):
                 exec(HELPER['HOST_INSTALL'], {})
             self.assertEqual('original archiver\n', target.read_text())
             commands = [call.args[0] for call in run.call_args_list]
@@ -74,6 +78,18 @@ class SnapshotArchiveInstallationTest(unittest.TestCase):
                             ['systemctl', 'is-enabled', '--quiet', unit + '.timer'],
                             ['systemctl', 'is-active', '--quiet', unit + '.timer']):
                 self.assertIn(command, commands)
+            # A wrong address/namespace may leave systemd successful while
+            # the archiver skipped all work. Reject that false success.
+            for counts in ((0, 0), (256, 0), (0, 256)):
+                ready = Mock(side_effect=[set(range(n)) for n in counts])
+                with patch.object(sys, 'stdin', io.StringIO(json.dumps(request))), \
+                        patch.object(pathlib, 'Path', side_effect=host_path), \
+                        patch.object(subprocess, 'run', Mock()), \
+                        patch.object(subprocess, 'check_output', return_value='success\n'), \
+                        patch.object(runpy, 'run_path', return_value={
+                            'SERVICES': ('OrderSvr', 'TradeSvr'), 'ready_partitions': ready}), \
+                        self.assertRaisesRegex(SystemExit, 'voter readiness is unavailable'):
+                    exec(HELPER['HOST_INSTALL'], {})
             with patch.object(sys, 'stdin', io.StringIO(json.dumps(request))), \
                     patch.object(pathlib, 'Path', side_effect=host_path), \
                     patch.object(subprocess, 'run', Mock()), \
