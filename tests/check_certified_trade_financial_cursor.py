@@ -51,6 +51,7 @@ SELECT 'predecessor_links',COUNT(*),COUNT(CASE WHEN NOT(
     # Keep one fixed-width coordinate per entity before fetching its payload.
     # Fixed widths preserve numeric ordering for epoch, sequence and signed index.
     return f"""
+SET SESSION max_execution_time=110000;
 SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
 START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;
 SELECT 'watermarks', COUNT(*),
@@ -79,7 +80,7 @@ WITH latest_keys AS (
  SELECT m.entity_type,m.entity_key,MAX(CAST(CONCAT(
      LPAD(m.source_epoch,20,'0'),LPAD(m.journal_seq,20,'0'),
      LPAD(m.mutation_index+2147483648,10,'0'),m.partition_id) AS BINARY)) AS coordinate
- FROM dc_trade_projection_mutation m
+ FROM dc_trade_projection_mutation m FORCE INDEX (idx_trade_projection_entity_cursor)
  JOIN dc_trade_financial_readmodel_cursor c ON c.partition_id=m.partition_id
  WHERE (m.source_epoch<c.source_epoch OR (m.source_epoch=c.source_epoch AND m.journal_seq<=c.journal_seq))
  AND m.entity_type IN ('ACCOUNT_BALANCE','POSITION')
