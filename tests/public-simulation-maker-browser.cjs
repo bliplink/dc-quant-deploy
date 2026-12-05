@@ -60,7 +60,7 @@ async function pairProof(customer,clientOrderId,side,reduce) {
   return legs;
 }
 (async()=>{
-  const result={tenant,maker,quantity,legs:[]};
+  const result={tenant,maker,quantity,legs:[],orderAttempts:[]};
   const browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_BUNDLED_CHROMIUM === 'true' ? undefined : 'chrome'});
   if (process.env.GITHUB_ACTIONS === 'true') {
     const directoryPage = await browser.newPage();
@@ -100,6 +100,7 @@ async function pairProof(customer,clientOrderId,side,reduce) {
       const prices=displayed.map(x=>Number(x.replace(/,/g,''))).filter(x=>Number.isFinite(x)&&x>0);
       if (!prices.length) throw Error('No executable prices displayed');
       const reply=await place(session,side,null,'Market',{reduceOnly:reduce,quantity});
+      result.orderAttempts.push({side,reduce,reply});
       if (!acknowledged(reply)) throw Error('Market order was rejected or timed out');
       const legs=await pairProof(user,reply.clientOrderId,side==='buy'?'Buy':'Sell',reduce);
       const visible=await observeTrade(session,legs.map(execution=>execution[0]));
