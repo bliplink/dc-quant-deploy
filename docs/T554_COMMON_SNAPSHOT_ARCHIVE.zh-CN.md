@@ -2,6 +2,20 @@
 
 ## 当前版本：四节点轮转已开启，十租户恢复；完整故障连续性与历史容量仍未过
 
+### 12 月 5 日 20:48：当前业务恢复、完整 Common 快照门禁通过；整体仍 NO-GO
+
+19:34 只更新交易 Web，修复品种缺少数量精度时把小数盘口数量取整为零的问题。缺失、空值和非法精度使用八位后备精度，明确的零位精度仍保留。源码 `2b4f0db` 已推送，现役镜像 `31ef6567…`；五项 Mocha 检查通过，旧实现对同一检查有一项如预期失败。实际候选的 PC／手机、匿名／登录四种界面重新截图，中文 13 页和英文 9 页手册同步更新并逐页渲染检查。公网实际 Chrome 已确认修复后的盘口小数，以及两份规范 PDF 地址的 HTTP 200、application/pdf 和与发布文件相同的 SHA-256。仅更换 Web；四个业务投票者身份与启动时间未变。[部署及公网证明](/Users/kong/.opentradingcore/t554-projection-atomic-20261205/web-deployment.json) · [双语 PDF 字节核验](/Users/kong/.opentradingcore/t554-projection-atomic-20261205/public-dual-pdf-proof.json)
+
+仍发生过自然负载下的业务中断：19:42 只有六个 Robot／240 笔报价，19:48 两侧 Order 实读仅各 251 个已认证角色，Trade 为 256／128。没有第三次暂停 Robot，没有修改恢复文件或重启投票者。20:27 原 Common 自主恢复后，四侧实读均为 256 角色、128 主分区、零恢复占用、零重启。20:33 最近三分钟十 Robot／400 报价、43 个唯一点价成交、十租户资金过账配对无差异，投影年龄零秒。报价仍为临时 5000 ms、点价 1000 ms；此次当前业务通过不能抹去此前中断，不能称长期稳定或原负载性能通过。[四侧真实角色](/Users/kong/.opentradingcore/t554-retention-20261204/unattended-return-2027/result.json) · [十租户当前业务](/Users/kong/.opentradingcore/t554-projection-atomic-20261205/business-2033.json)
+
+Common 快照候选 `dc117f3`／`4edfa889…` 于 20:19 完成完整 P0：373 项安全、两项分区隔离、四项冷恢复、四项在线 LOCAL、受限堆大历史、25 项 Native 物理故障，以及双向独立 SIGKILL、第二次恢复中断、256 分区自动追平回主和两侧 WAL／快照一致。退役原 WAL 实际回收和压缩归档后冷重放也通过。完整资格只属于该精确 JAR，不等于 Order／Trade 业务接入或交易性能通过；该版本尚未替换现役 Common。[完整资格及封印](/Users/kong/.opentradingcore/t554-projection-atomic-20261205/common-snapshot-lock-candidate/qualification/state.json)
+
+新的 30 秒现役 JFR 发现 Order 历史归档核验在 `compactRetiredLocalWal → requireIndependentCommittedCheckpoint → openExistingCumulativeReadOnly` 路径反复执行 RSA。已有缓存只覆盖同一路径的已扫描文件，写入者关闭时未保存已验证结果，独立字节相同副本也需重扫。Common `e936f8c` 扩展原有内存缓存：写入证书已验证并实际 force，关闭时完整读回 SHA 与累计预期字节相等才保存；其他物理文件仍独立全量读取，全部字节、长度和成员摘要一致才复用。改变任一字节、身份或尾部仍走原完整验证和拒绝路径；不缓存 ACK、角色、租约、退役或恢复授权，不引入新的持久化证明。48 项针对性检查零失败、零跳过；同一新测试配旧 JAR 有三项成本断言如预期失败，400 条记录重复 RSA 从 800 次降为零次。这是成本与信任边界证明，尚不是现场吞吐、切换延迟改善或超时根因已完全确定。冻结新 JAR `9a304ff06c933b4cc6cd0ecf656516049477800240a09fbf776983923a1fd7e6` 已在独立目录重新开始完整 P0，不复用旧字节的资格。[原采样](/Users/kong/.opentradingcore/t554-projection-atomic-20261205/runtime-pressure-order-recovery-summary.json) · [旧实现负向对照](/Users/kong/.opentradingcore/t554-projection-atomic-20261205/common-writer-proof-reuse-old-negative.json) · [新完整资格进度](/Users/kong/.opentradingcore/t554-projection-atomic-20261205/common-writer-proof-reuse-candidate/qualification/state.json)
+
+自动镜像归档 20:20／20:30 两轮均成功，后一次核对 Order／Trade 各 256 个严格 READY 分区，处理 26 份旧镜像，实际节省 244,690,944 字节，过期删除数仍为零（本轮数据未满 48 小时）。20:36 Mac Data 约 92 GiB 可用，Colima 数据盘约 103 GiB 可用。归档成功不代表初始／LOCAL WAL、被恢复链引用的旧历史及 SQL 总量已受控；未经决定的业务历史删除仍未开启。
+
+GitHub `47509972772` 的全部 13 个组件双架构构建和两种控制隔离检查均成功，但两种空机端到端仍失败：ARM64 安装、归档初始化和首租户四笔开平成功，第二租户首笔市价单拒绝或超时；AMD64 较早的初次归档检查成功，后续安装复核得到两套 READY 均为零而停止。加密现场诊断已下载并在本机解密，两套均记录十 Robot／400 报价及十租户曾有点价成交；不足以证明拒单瞬间和 READY 采样失败的唯一原因。不得把构建成功当安装验收通过，本次正式安装器打包已跳过。下一候选须保留实际 RPC 拒绝码和归档查询失败阶段，再验证修复，不能调宽交易、ACK 或隔离条件掩盖失败。
+
 ### 12 月 5 日 18:27：投影原子更新已部署，十租户恢复，Common 性能候选独立验证
 
 本轮先核对未提交变更和现役状态，未合入 Order／Trade 用户尚未提交的原生改单工作。现役两套见证及 Order／Trade A/B 均继续使用合格 Common `3ef4f7f2…`，四业务节点开启 256 MiB WAL 轮转。没有重启或替换这四个投票者，没有修改租约、ACK、RSA 或隔离规则。
