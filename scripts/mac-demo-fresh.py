@@ -83,6 +83,49 @@ def env_pairs(file):
                 if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", line))
 
 
+def reserve_application_ports(config):
+    """Keep fixed service listeners out of Linux's outbound port allocation."""
+    ports = sorted({int(value) for key, value in config.items()
+                    if key.endswith("_PORT") and re.fullmatch(r"[0-9]+", value)
+                    and 0 < int(value) <= 65535})
+    script = "ports = " + repr(ports) + "\n" + r'''
+import os, pathlib, subprocess, tempfile
+existing = subprocess.check_output(['sysctl', '-n', 'net.ipv4.ip_local_reserved_ports'], text=True).strip()
+selected = set(ports)
+for entry in existing.split(','):
+    if not entry: continue
+    bounds = list(map(int, entry.split('-')))
+    if len(bounds) == 1: selected.add(bounds[0])
+    elif len(bounds) == 2 and 1 <= bounds[0] <= bounds[1] <= 65535:
+        selected.update(range(bounds[0], bounds[1] + 1))
+    else: raise RuntimeError('Existing reserved-port configuration is invalid')
+ranges = []
+for port in sorted(selected):
+    if ranges and port == ranges[-1][1] + 1: ranges[-1][1] = port
+    else: ranges.append([port, port])
+value = ','.join(str(a) if a == b else str(a) + '-' + str(b) for a, b in ranges)
+target = pathlib.Path('/etc/sysctl.d/90-opentradingcore-reserved-ports.conf')
+fd, temporary = tempfile.mkstemp(prefix='.otc-ports-', dir=target.parent)
+try:
+    with os.fdopen(fd, 'w') as output:
+        output.write('net.ipv4.ip_local_reserved_ports=' + value + '\n')
+        output.flush(); os.fsync(output.fileno())
+    os.chmod(temporary, 0o644)
+    os.replace(temporary, target)
+finally:
+    if os.path.exists(temporary): os.unlink(temporary)
+subprocess.run(['sysctl', '-q', '-w', 'net.ipv4.ip_local_reserved_ports=' + value], check=True)
+if subprocess.check_output(['sysctl', '-n', 'net.ipv4.ip_local_reserved_ports'], text=True).strip() != value:
+    raise RuntimeError('Fixed service ports were not reserved')
+print('APPLICATION_FIXED_PORTS_RESERVED count=' + str(len(ports)))
+'''
+    if sys.platform == "darwin":
+        run("colima", "ssh", "--", "sudo", "-n", "python3", "-", input=script, capture=True)
+    else:
+        prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
+        run(*prefix, "python3", "-", input=script, capture=True)
+
+
 def verified_common_release(images):
     status, result = images.get("common_fault_verification"), images.get("common_fault_result")
     if status is None and result is None:
@@ -735,8 +778,10 @@ def main():
                     | set(old_core.values()) | set(WEB_CONTAINERS.values()))
         if set(old) != expected:
             raise RuntimeError("Incomplete or unexpected empty installation reference")
-        control_mounts = old["dc-saas-gateway"]["Mounts"]
-        if (len(control_mounts) != 1 or control_mounts[0]["Destination"] != "/srv/dc/control"
+        control_mounts = [mount for mount in old["dc-saas-gateway"]["Mounts"]
+                          if mount["Destination"] == "/srv/dc/control"]
+        if (len(control_mounts) != 1 or control_mounts[0].get("Type") != "bind"
+                or control_mounts[0].get("RW") is not False
                 or Path(control_mounts[0]["Source"]).resolve(strict=True)
                        != (LOCAL / previous / "runtime/control").resolve(strict=True)):
             raise RuntimeError("Empty installation requires the reviewed Demo control configuration")
@@ -827,6 +872,8 @@ def main():
     env.write_text(re.sub(r"^(?:DEPLOY_ROOT|COMPOSE_PROJECT_NAME)=.*\n", "", original_env, flags=re.M)
                    + f"\nDEPLOY_ROOT={runtime}\nCOMPOSE_PROJECT_NAME={generation}\n")
     config = env_pairs(env)
+    if args.apply:
+        reserve_application_ports(config)
     zk_port = config["ZOOKEEPER_PORT"]
     if not zk_port.isdigit():
         raise RuntimeError("Invalid ZooKeeper port")
@@ -941,6 +988,14 @@ def main():
             reference = f"local/{generation}-{name}:built"
         run("docker", "image", "tag", image, reference)
         pinned[name] = {"image": reference}
+        if name == "apssvr":
+            previous_options = dict(entry.split("=", 1) for entry in
+                                    old["dc-saas-apssvr"]["Config"]["Env"])
+            network_options = {key: previous_options[key] for key in
+                               ("JAVA_TOOL_OPTIONS", "EXTRA_JAVA_OPTS")
+                               if previous_options.get(key)}
+            if network_options:
+                pinned[name]["environment"] = network_options
     for name, (setting, default) in SUPPORT_IMAGES.items():
         reference = f"local/{generation}-{name}:retained"
         image = images.get(setting) if name == PROJECTION else None
@@ -1023,7 +1078,8 @@ def main():
             if dest.startswith("/read-only-original-rsa/"):
                 if mount["Type"] != "bind" or mount["RW"]:
                     raise RuntimeError("Expected independent read-only Demo signer mounts")
-                flags.extend(["-v", f"{mount['Source']}:{dest}:ro"])
+                if not empty:
+                    flags.extend(["-v", f"{mount['Source']}:{dest}:ro"])
         if phase == "hostready" and automatic_common:
             volume = f"{generation}-ready"
             peer = "B" if slot == "A" else "A"

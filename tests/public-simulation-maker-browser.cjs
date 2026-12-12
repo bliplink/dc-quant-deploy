@@ -150,6 +150,25 @@ async function pairProof(customer,clientOrderId,side,reduce) {
       await funding(session,'cashOut','1',withdrawal.fundingRequest);
       result.balanceAfterWithdrawal = await waitForProof(`SELECT balance FROM dc_users_balance
         WHERE location='${tenant}' AND user_id='${user}' AND balance=CAST('${balance}' AS DECIMAL(36,12))-1`);
+      if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(withdrawal.fundingRequest)) throw Error('Invalid withdrawal request reference');
+      // Cash returns after the real Common commit and its direct SQL update.
+      // The independent binary projection can still be behind that update.
+      // Wait for this exact immutable posting and its financial cursor before
+      // the full same-cursor audit; an SQL balance alone cannot prove replay.
+      result.withdrawalProjection = await waitForProof(`SELECT CONCAT_WS(':',m.partition_id,m.source_epoch,m.journal_seq)
+        FROM dc_trade_projection_mutation m
+        JOIN dc_trade_projection_event e USING(partition_id,source_epoch,journal_seq,event_id)
+        JOIN dc_trade_financial_readmodel_cursor c USING(partition_id)
+        JOIN dc_trade_projection_mutation p ON p.partition_id=m.partition_id AND p.source_epoch=m.source_epoch
+          AND p.journal_seq=m.journal_seq AND p.event_id=m.event_id
+        WHERE m.location='${tenant}' AND m.source_type='CASH_OUT' AND m.entity_type='ACCOUNT_BALANCE'
+          AND m.entity_key=CONCAT('${tenant}',CHAR(31),'${user}')
+          AND CAST(JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.balance')) AS DECIMAL(30,16))
+              =CAST('${result.balanceAfterWithdrawal}' AS DECIMAL(30,16))
+          AND p.entity_type='POSTING'
+          AND JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.sourceID'))='${withdrawal.fundingRequest}'
+          AND JSON_UNQUOTE(JSON_EXTRACT(p.payload,'$.userID'))='${user}'
+          AND (c.source_epoch>m.source_epoch OR c.source_epoch=m.source_epoch AND c.journal_seq>=m.journal_seq)`);
       if (process.env.SIMULATION_TEST_ORDER_TYPES === 'true') {
         const mark = Number((await session.page.locator('.marketMetricMark span:last-child').innerText()).replace(/,/g,''));
         if (!Number.isFinite(mark) || mark <= 0) throw Error('No live mark price for order-type checks');

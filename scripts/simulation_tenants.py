@@ -1,4 +1,4 @@
-"""Provision the ten simulated tenants through the installed gateway and check funded Robot readiness."""
+"""Provision simulated tenants through the gateway and check funded Robot readiness."""
 import json
 import os
 from pathlib import Path
@@ -30,8 +30,8 @@ def submit(application):
 
 
 def funded(locations):
-    if len(set(locations)) != 10 or any(not re.fullmatch(r"[A-Z0-9]{6}", loc) for loc in locations):
-        raise ValueError("Expected ten distinct approved locations")
+    if not 1 <= len(locations) <= 10 or len(set(locations)) != len(locations) or any(not re.fullmatch(r"[A-Z0-9]{6}", loc) for loc in locations):
+        raise ValueError("Expected one to ten distinct approved locations")
     items = ",".join("'" + loc + "'" for loc in locations)
     sql = f"""SELECT COUNT(DISTINCT j.location) FROM dc_tenant_liquidity_bootstrap j
       JOIN dc_tenant_robot r ON r.location=j.location AND r.api_user_id=j.maker_user_id
@@ -48,7 +48,11 @@ def funded(locations):
     return int(p.stdout.strip())
 
 
-def enroll(generation_dir):
+def enroll(generation_dir, count=10, expected_users=3):
+    if type(count) is not int or not 1 <= count <= 10:
+        raise ValueError("Expected a tenant count from one to ten")
+    if type(expected_users) is not int or expected_users < 3:
+        raise ValueError("Reserve users for the maker, Tape and a customer")
     generation = generation_dir.name
     if not re.fullmatch(r"(?:mac|sim)-demo-\d{8}-\d{6}", generation):
         raise ValueError("Expected the installed simulation generation")
@@ -60,11 +64,11 @@ def enroll(generation_dir):
     private = generation_dir / "demo-tenant-applications.json"
     if not private.exists():
         applications = []
-        for index in range(1, 11):
+        for index in range(1, count + 1):
             identity = f"{generation}-{index:02}"
             applications.append({"action": "SUBMIT", "cid": identity, "request_id": identity,
                                  "organization_name": f"Simulation Tenant {index:02}", "contact_name": "Demo Operator",
-                                 "contact_email": f"{identity}@simulation.invalid", "expected_users": 3,
+                                 "contact_email": f"{identity}@simulation.invalid", "expected_users": expected_users,
                                  "requested_symbols": ["BTCUSDT"], "admin_password": secrets.token_urlsafe(24)})
         tmp = private.with_suffix(".tmp")
         with open(tmp, "w", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
@@ -75,7 +79,7 @@ def enroll(generation_dir):
     if private.is_symlink() or private.stat().st_mode & 0o077:
         raise RuntimeError("Tenant application credentials must be private")
     applications = json.loads(private.read_text())
-    if [row["request_id"] for row in applications] != [f"{generation}-{i:02}" for i in range(1, 11)]:
+    if [row["request_id"] for row in applications] != [f"{generation}-{i:02}" for i in range(1, count + 1)]:
         raise RuntimeError("Tenant applications do not belong to this generation")
     locations = []
     for application in applications:
@@ -84,8 +88,8 @@ def enroll(generation_dir):
             raise RuntimeError("Tenant application did not reach APPROVED")
         locations.append(result["approved_location"])
     until = time.monotonic() + 900
-    while (count := funded(locations)) != 10:
+    while (ready := funded(locations)) != count:
         if time.monotonic() >= until:
-            raise RuntimeError(f"{count} of ten funded makers are actively quoting; provisioning can be retried")
+            raise RuntimeError(f"{ready} of {count} funded makers are actively quoting; provisioning can be retried")
         time.sleep(5)
     return locations
