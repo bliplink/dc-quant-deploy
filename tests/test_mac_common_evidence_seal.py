@@ -12,6 +12,29 @@ SEAL = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/finaliz
 
 
 class PhysicalEvidenceSealTest(unittest.TestCase):
+    def test_asymmetric_restart_requires_contiguous_bytes_and_no_retired_suffix(self):
+        load = SEAL['read_restarted_wal']
+        with tempfile.TemporaryDirectory() as temp:
+            old, current = Path(temp) / 'epoch-2', Path(temp) / 'epoch-4'
+            old.mkdir()
+            suffixes = current / 'business.wal.segments'
+            suffixes.mkdir(parents=True)
+            (current / 'business.wal').write_bytes(b'a' * 31)
+            with self.assertRaises(ValueError):
+                load(current, old, True, 'b')
+            part = suffixes / '31.wal'
+            part.write_bytes(b'b' * 31)
+            self.assertEqual(load(current, old, True, 'b'), b'a' * 31 + b'b' * 31)
+            with self.assertRaises(ValueError):
+                load(current, old, True, 'a')
+            part.rename(suffixes / '32.wal')
+            with self.assertRaises(ValueError):
+                load(current, old, True, 'b')
+            (suffixes / '32.wal').rename(part)
+            (old / 'business.wal.segments').mkdir()
+            with self.assertRaises(ValueError):
+                load(current, old, False, 'b')
+
     def test_intermediate_strict_history_must_match_real_wal_and_original_ack(self):
         verify = SEAL['verify_nonempty_strict_home_predecessor']
         with tempfile.TemporaryDirectory() as temporary:

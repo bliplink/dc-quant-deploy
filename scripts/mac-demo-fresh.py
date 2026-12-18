@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 from pathlib import Path
 
 
@@ -124,6 +125,26 @@ print('APPLICATION_FIXED_PORTS_RESERVED count=' + str(len(ports)))
     else:
         prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
         run(*prefix, "python3", "-", input=script, capture=True)
+
+
+def verify_trade_snapshot_codec(image):
+    """Exercise actual packaged code before stopping any process or creating a generation."""
+    if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise RuntimeError("Trade snapshot check requires an immutable image ID")
+    java = Path(read("/usr/libexec/java_home", "-v", "1.8"))
+    service = "/srv/dc/dc/TradeSvr"
+    with tempfile.TemporaryDirectory(prefix="trade-codec-", dir=LOCAL) as temp:
+        run(str(java / "bin/javac"), "-proc:none", "-d", temp,
+            str(REPO / "scripts/java/T554TradeSnapshotProbe.java"), timeout=60)
+        result = run("docker", "run", "--rm", "--network", "none", "--read-only",
+                     "--memory", "768m", "--cpus", "1", "--cap-drop", "ALL",
+                     "-v", temp + ":/probe:ro", "--entrypoint", "java", image,
+                     "-Xms32m", "-Xmx512m", "-XX:-UsePerfData", "-cp",
+                     f"{service}/classes:{service}/lib/*:/probe",
+                     "com.app.dc.service.state.T554TradeSnapshotProbe", capture=True, timeout=90)
+        if result.stdout.strip() != "T554_TRADE_SNAPSHOT_129_MIB_ROUND_TRIP_PASS":
+            raise RuntimeError("Trade candidate lacks verified 129 MiB snapshot recovery")
+        print(result.stdout.strip(), image, flush=True)
 
 
 def verified_common_release(images):
@@ -758,6 +779,8 @@ def main():
     image_refs = {kind: images[f"{kind}_IMAGE"] for kind in SERVICES}
     image_ids = {kind: read("docker", "image", "inspect", "-f", "{{.Id}}", image)
                  for kind, image in image_refs.items()}
+    if args.apply:
+        verify_trade_snapshot_codec(image_ids["trade"])
     pairs = [(kind, slot) for kind in SERVICES for slot in SLOTS]
     empty = args.empty_reference is not None
     if empty and (not automatic_common or not args.apply or not args.verify_business):

@@ -411,9 +411,29 @@ def declared_junit_tests(source):
     return len(re.findall(r"^\s*@Test(?=\s|\(|$)", source, re.M))
 
 
+def read_restarted_wal(current, old, asymmetric, side):
+    """Join only the real fixture's complete one- or two-frame cold WAL."""
+    retired = old / "business.wal.segments"
+    suffixes = current / "business.wal.segments"
+    anchor = current / "business.wal"
+    if (retired.exists() or retired.is_symlink() or suffixes.is_symlink()
+            or anchor.is_symlink() or not anchor.is_file() or anchor.stat().st_size > 1024 * 1024):
+        raise ValueError("Unsafe or unreclaimed physical WAL in cold restart evidence")
+    data = anchor.read_bytes()
+    if suffixes.exists():
+        part = suffixes / "31.wal"
+        if (len(data) != 31 or not suffixes.is_dir() or list(suffixes.iterdir()) != [part]
+                or part.is_symlink() or not part.is_file() or part.stat().st_size != 31):
+            raise ValueError("Unexpected cold segment boundary")
+        data += part.read_bytes()
+    if asymmetric and (len(data) != 62 or (side == "b") != suffixes.exists()):
+        raise ValueError("Asymmetric physical WAL layout not preserved through restart")
+    return data
+
+
 def verify_automatic_wal_reclaim(directory, require_concurrent_read=False,
                                  original_epoch=2, restart_epoch=4, restart_head=2,
-                                 original_head=1, rebased=False):
+                                 original_head=1, rebased=False, segmented=False):
     """Audit physical compressed originals and post-cold-restart commits.
     Java's independent RSA/fencing drill remains the authority; this file
     consistency check alone cannot produce a P0 success or grant."""
@@ -450,7 +470,7 @@ def verify_automatic_wal_reclaim(directory, require_concurrent_read=False,
         prefix = hashlib.sha256(raw).hexdigest()
         if archives[0].name != "P000-epoch" + str(original_epoch) + "-seq" + str(original_head) + "-" + prefix + ".wal.gz":
             raise ValueError("Compressed original lost its certified coordinates")
-        live = (current / "business.wal").read_bytes()
+        live = read_restarted_wal(current, old, segmented, side)
         for epoch, data, expected_head in ((old, raw, original_head), (current, live, restart_head)):
             coordinate = original_epoch if epoch == old else restart_epoch
             records = cumulative_record_metadata((epoch / "commit-index/commits.wal").read_bytes(),
@@ -477,12 +497,13 @@ def verify_automatic_wal_reclaim(directory, require_concurrent_read=False,
     return proof
 
 
-def verify_retired_index_compaction(directory):
+def verify_retired_index_compaction(directory, segmented=False):
     """Retain both original RSA vote payloads after real live/cold Java checks."""
-    if ((directory / "DemoSvrA.rotation-bytes").read_text() != "0"
-            or (directory / "DemoSvrB.rotation-bytes").read_text() != "2480"):
+    expected_a, expected_b = ("62", "31") if segmented else ("0", "2480")
+    if ((directory / "DemoSvrA.rotation-bytes").read_text() != expected_a
+            or (directory / "DemoSvrB.rotation-bytes").read_text() != expected_b):
         raise ValueError("Retired index drill lacks the original one-sided rotation settings")
-    proof = verify_automatic_wal_reclaim(directory, True, original_head=80, rebased=True)
+    proof = verify_automatic_wal_reclaim(directory, True, original_head=80, rebased=True, segmented=segmented)
     sizes, originals = [], []
     for side, node in (("a", "DemoSvrA"), ("b", "DemoSvrB")):
         before = (directory / ("pre-reclaim-" + side + "-index/commits.wal")).read_bytes()
@@ -691,6 +712,17 @@ def main():
                 scenarios.append("delayed-rotation-business-probe")
                 wal_reclaim['delayed_business_probe'] = verify_retired_index_compaction(
                     evidence_root / "delayed-rotation-business-probe")
+        if "asymmetricSegmentBoundariesPreserveQuorumUntilAuditRolloverAndColdRestart" in poison_source.read_text():
+            scenarios.append("segmented-wal")
+            for marker in ("T554_SEGMENTED_E2_UNCHANGED_AFTER_MAINTENANCE_ACKS_80_A40_B80_PASS",
+                           "T554_SEGMENTED_INDEX_ORIGINAL_HEAD_VOTES_REBASED_PASS",
+                           "T554_SEGMENTED_INDEX_ACTUAL_REGISTRY_READ_DURING_WAL_RECLAIM_PASS",
+                           "T554_SEGMENTED_INDEX_AUTOMATIC_STRICT_RAW_RECLAIM_BOTH_AUTHENTICATED_HISTORIES_PRESERVED_PASS",
+                           "T554_SEGMENTED_INDEX_COMPACTED_HISTORY_BOTH_PHYSICAL_VOTERS_RESTART_REPLAY_AND_NEW_QUORUM_ACK_PASS"):
+                if len(re.findall(r"^[.]*" + marker + "$", log, re.M)) != 1:
+                    raise ValueError("Same-Epoch segments lack verified physical replay or reclaim")
+            wal_reclaim["same_epoch_segments"] = verify_retired_index_compaction(
+                evidence_root / "segmented-wal", segmented=True)
         for scenario in scenarios:
             directory = evidence_root / scenario
             for required in ("DemoSvrA.log", "DemoSvrB.log", "final-manifest.txt"):

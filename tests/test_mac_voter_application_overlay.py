@@ -89,7 +89,8 @@ class OverlayTest(unittest.TestCase):
             return ('c'*64 if wrong_jar else value)+'  '+args[-1]
         context=dict(json=json,re=re,image='base-image',approved_overlays=set(),
                      kind=kind,svc='OrderSvr' if kind=='order' else 'TradeSvr',read=read,
-                     qualified={'common_revision':'e'*40} if qualified else None,
+                     previous_images=None,previous_qualified=None,class_overlay=None,
+                     qualified={'common_revision':'e'*40,'common_sha256':'f'*64} if qualified else None,
                      common='f'*64 if qualified else 'a'*64,base_content={},
                      content_without_common=lambda image:['changed' if changed_business and image=='candidate-image' else 'original'],
                      image_meta={'common_sha256':'a'*64,'shared_sha256':'b'*64})

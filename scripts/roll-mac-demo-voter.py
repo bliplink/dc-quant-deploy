@@ -444,6 +444,8 @@ def exercise(root, generation, kind, slot, args):
                           replacement_image, path).split()[0]
             if actual != common:
                 raise RuntimeError("Common upgrade replacement does not contain the exact qualified JAR")
+    if kind == "trade" and args.replacement_image:
+        FRESH["verify_trade_snapshot_codec"](replacement_image)
     if args.common_wal_rotation_bytes is not None:
         budget = witness_wal_budget(root / "common/ha" / kind / "witness.properties")
         flags = with_wal_rotation(flags, args.common_wal_rotation_bytes, qualified,
