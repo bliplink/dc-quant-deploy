@@ -125,10 +125,10 @@ else
   cp "$1" "$out/common.jar"
   common_sha="$(shasum -a 256 "$out/common.jar" | awk '{print $1}')"
 fi
-copy_source "$shared" "$out/shared"
-copy_source "$order" "$out/order"
-copy_source "$trade" "$out/trade"
-if [[ -n "$md" ]]; then copy_source "$md" "$out/md"; fi
+copy_source "$shared" "$out/shared" "${MAC_DEMO_SHARED_REVISION:-}"
+copy_source "$order" "$out/order" "${MAC_DEMO_ORDER_REVISION:-}"
+copy_source "$trade" "$out/trade" "${MAC_DEMO_TRADE_REVISION:-}"
+if [[ -n "$md" ]]; then copy_source "$md" "$out/md" "${MAC_DEMO_MD_REVISION:-}"; fi
 
 candidate_dependencies() {
   python3 - "$@" <<'PY'
@@ -174,7 +174,7 @@ build_service() {
   [[ "$base_id" =~ ^sha256:[a-f0-9]{64}$ ]]
   base_id="$(python3 "$repo/scripts/flatten-mac-demo-build-base.py" "$base_id" \
     "${HOME}/.opentradingcore/mac-demo-flat-base-cache")"
-  base="$base_id"
+  base="$(python3 "$repo/scripts/mac_demo_local_base.py" "$base_id")"
   service_revision="$(cat "$src/revision")"
   [[ "$service_revision" =~ ^[a-f0-9]{40}$ ]]
   candidate_dependencies "$src/pom.xml" "$out/common.jar" "$out/shared.jar"
@@ -228,7 +228,7 @@ build_service() {
   app_sha="$(shasum -a 256 "$src/source.sha256" | awk '{print $1}')"
   image="local/otc-mac-demo-$kind:${common_sha:0:12}-${shared_sha:0:12}-${app_sha:0:12}"
   {
-    printf 'FROM %s\n' "$base_id"
+    printf 'FROM %s\n' "$base"
     if [[ "${#cleanup[@]}" != 0 ]]; then
       printf 'RUN rm -rf'
       printf ' %s' "${cleanup[@]}"
@@ -239,7 +239,7 @@ build_service() {
     printf 'LABEL dc.common.jar.sha256=%s dc.common.revision=%s dc.shared.jar.sha256=%s org.opencontainers.image.revision=%s dc.demo.source.sha256=%s\n' \
       "$common_sha" "$common_revision" "$shared_sha" "$service_revision" "$app_sha"
   } > "$context/Dockerfile"
-  docker build -t "$image" "$context" > "$out/$kind-image.log" 2>&1
+  docker build --network none -t "$image" "$context" > "$out/$kind-image.log" 2>&1
   [[ "$(docker image inspect "$base" --format '{{.Id}}')" == "$base_id" ]]
   jar_hashes="$(docker run --rm --network none --entrypoint sha256sum "$image" \
     "$service_dir/lib/com.app.common-mac-demo.jar" "$service_dir/lib/com.app.dc-mac-demo.jar" | awk '{print $1}')"
@@ -297,4 +297,21 @@ cat "$out/gateway-dependencies.env" >> "$out/images.env"
 python3 "$repo/scripts/build-mac-demo-notification-fanout.py" "$out" "$gateway_api" \
   "$out/notification-release" > "$out/notification-build.log" 2>&1
 cp "$out/notification-release/images.env" "$out/images.env"
+# Retain the exact funded Robot selected for this release. Never infer
+# that the previous running container is the reviewed candidate.
+if [[ -n "${MAC_DEMO_ROBOT_IMAGE:-}" ]]; then
+  python3 - "$repo" "$out" "$MAC_DEMO_ROBOT_IMAGE" <<'PY_ROBOT'
+from pathlib import Path
+import runpy, sys
+repo, build, selected = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+fresh = runpy.run_path(str(repo / 'scripts/mac-demo-fresh.py'))
+read = fresh['read']
+pins = {'MAC_DEMO_ROBOT_IMAGE': read('docker', 'image', 'inspect', '-f', '{{.Id}}', selected),
+        'robot_revision': read('git', '-C', str(repo / 'sources/robot'), 'rev-parse', 'HEAD')}
+fresh['verified_robot_image'](pins, None, True)
+with (build / 'images.env').open('a') as file:
+    for key, value in pins.items():
+        file.write(f'{key}={value}\n')
+PY_ROBOT
+fi
 cat "$out/images.env"

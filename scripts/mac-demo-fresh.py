@@ -15,7 +15,6 @@ import shutil
 import subprocess
 import sys
 import time
-import tempfile
 from pathlib import Path
 
 
@@ -131,20 +130,54 @@ def verify_trade_snapshot_codec(image):
     """Exercise actual packaged code before stopping any process or creating a generation."""
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
         raise RuntimeError("Trade snapshot check requires an immutable image ID")
-    java = Path(read("/usr/libexec/java_home", "-v", "1.8"))
+    source = REPO / "scripts/java/T554TradeSnapshotProbe.java"
     service = "/srv/dc/dc/TradeSvr"
-    with tempfile.TemporaryDirectory(prefix="trade-codec-", dir=LOCAL) as temp:
-        run(str(java / "bin/javac"), "-proc:none", "-d", temp,
-            str(REPO / "scripts/java/T554TradeSnapshotProbe.java"), timeout=60)
-        result = run("docker", "run", "--rm", "--network", "none", "--read-only",
-                     "--memory", "768m", "--cpus", "1", "--cap-drop", "ALL",
-                     "-v", temp + ":/probe:ro", "--entrypoint", "java", image,
-                     "-Xms32m", "-Xmx512m", "-XX:-UsePerfData", "-cp",
-                     f"{service}/classes:{service}/lib/*:/probe",
-                     "com.app.dc.service.state.T554TradeSnapshotProbe", capture=True, timeout=90)
-        if result.stdout.strip() != "T554_TRADE_SNAPSHOT_129_MIB_ROUND_TRIP_PASS":
-            raise RuntimeError("Trade candidate lacks verified 129 MiB snapshot recovery")
-        print(result.stdout.strip(), image, flush=True)
+    # Compile in tmpfs against the actual image. Keep the original state in
+    # memory while reading its replacement, as happens during recovery.
+    result = run("docker", "run", "--rm", "--network", "none", "--read-only",
+                 "--memory", "1536m", "--cpus", "1", "--cap-drop", "ALL",
+                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
+                 "-v", str(source) + ":/T554TradeSnapshotProbe.java:ro",
+                 "--entrypoint", "sh", image, "-ec",
+                 'javac -proc:none -J-Xmx192m -d /tmp -cp "$1" /T554TradeSnapshotProbe.java\n'
+                 'exec java -Xms32m -Xmx896m -XX:ActiveProcessorCount=2 -XX:-UsePerfData -cp "$1:/tmp" '
+                 'com.app.dc.service.state.T554TradeSnapshotProbe',
+                 "--", f"{service}/classes:{service}/lib/*", capture=True, timeout=120)
+    if result.stdout.strip() != "T554_TRADE_SNAPSHOT_265000_RECEIPTS_RESTORED_PASS":
+        raise RuntimeError("Trade candidate lacks verified large snapshot recovery")
+    print(result.stdout.strip(), image, flush=True)
+
+
+def verified_robot_image(images, previous, funded, override=None):
+    """Never silently carry an old funded Robot into a new deployment."""
+    pinned = images.get("MAC_DEMO_ROBOT_IMAGE")
+    if override and pinned and override != pinned:
+        raise RuntimeError("Robot deployment override conflicts with the build")
+    image = pinned or override or previous
+    if not funded:
+        return image
+    digest = images.get("robot_revision", "")
+    if not pinned or not re.fullmatch(r"sha256:[0-9a-f]{64}", pinned) or not re.fullmatch(r"[0-9a-f]{40}", digest):
+        raise RuntimeError("Funded simulation requires a pinned, tested Robot image and source revision")
+    actual = read("docker", "image", "inspect", "-f",
+                  '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}} '
+                  '{{index .Config.Labels "dc.simulation.funded-maker"}}', pinned)
+    if actual != f"{pinned} {digest} 1":
+        raise RuntimeError("Robot image lacks the reviewed funded-account limits")
+    return pinned
+
+
+def verified_bootstrap_jars(build, images):
+    directory = build / "order/image/lib"
+    jars = sorted(path for path in directory.glob("*.jar")
+                  if path.name.startswith(("com.app.common-", "com.app.dc-")))
+    expected = {"com.app.common-mac-demo.jar": images["common_sha256"],
+                "com.app.dc-mac-demo.jar": images["shared_sha256"]}
+    if (set(path.name for path in jars) != set(expected)
+            or any(path.is_symlink() or not path.is_file()
+                   or hashlib.sha256(path.read_bytes()).hexdigest() != expected[path.name] for path in jars)):
+        raise RuntimeError("Bootstrap libraries differ from the qualified Common and shared images")
+    return jars
 
 
 def verified_common_release(images):
@@ -402,14 +435,6 @@ def configured_core_logging(image_content, deployment_content, tape_audit=False)
         content=re.sub(rf"^{re.escape(key)}\s*=.*(?:\n|$)","",content,flags=re.M)
         content=content.rstrip('\n')+f'\n{key}={level}\n'
     return content
-
-
-def public_pins(node):
-    paths = [m["Source"] for m in node["Mounts"] if m["Destination"] == "/read-only-original-rsa/public"
-             and m["Type"] == "bind" and not m["RW"]]
-    if len(paths) != 1:
-        raise RuntimeError("Expected exactly one read-only Demo public signer mount")
-    return Path(paths[0])
 
 
 def rotate_recovery_rsa_keys(configuration_root):
@@ -779,6 +804,8 @@ def main():
     image_refs = {kind: images[f"{kind}_IMAGE"] for kind in SERVICES}
     image_ids = {kind: read("docker", "image", "inspect", "-f", "{{.Id}}", image)
                  for kind, image in image_refs.items()}
+    if automatic_common:
+        verified_bootstrap_jars(args.build, images)
     if args.apply:
         verify_trade_snapshot_codec(image_ids["trade"])
     pairs = [(kind, slot) for kind in SERVICES for slot in SLOTS]
@@ -888,10 +915,14 @@ def main():
         if quota:
             original_env = update_properties(original_env, {key: str(quota / 1e9)})
     env = out / "demo.env"
-    if empty:
+    if empty or re.fullmatch(r"mac-demo-[0-9]{8}-[0-9]{6}", previous_generation):
         # Reuse the existing host/tunnel port so Colima can forward it on
         # every boot; a transient SSH alias is not needed after a restart.
-        original_env = update_properties(original_env, {"WEB_LISTEN_PORT": "18088"})
+        web_port = ("18088" if empty else
+                    env_pairs(LOCAL / previous_generation / "demo.env")["WEB_LISTEN_PORT"])
+        if not web_port.isdecimal() or not 1 <= int(web_port) <= 65535:
+            raise RuntimeError("Invalid retained Trade Web port")
+        original_env = update_properties(original_env, {"WEB_LISTEN_PORT": web_port})
     env.write_text(re.sub(r"^(?:DEPLOY_ROOT|COMPOSE_PROJECT_NAME)=.*\n", "", original_env, flags=re.M)
                    + f"\nDEPLOY_ROOT={runtime}\nCOMPOSE_PROJECT_NAME={generation}\n")
     config = env_pairs(env)
@@ -947,21 +978,19 @@ def main():
             target.write_text(content.replace(PREVIOUS, generation))
             target.with_name("log4j.ini").write_text(logging_config[kind])
     rotations = rotate_recovery_rsa_keys(out)
-    signer_root = new_demo_signers(out) if empty else None
+    signer_root = new_demo_signers(out)
     (out / "recovery-rsa-rotation.json").write_text(json.dumps(rotations, indent=2) + "\n")
     witness_roots = {kind: configure_common_witness(config_root, kind, namespace, zk_port, control_keys[kind + "-reader"])
                      for kind in SERVICES} if automatic_common else {}
     witness_pins = {}
     for kind, root in witness_roots.items():
-        a, b = ((signer_root / "public",) * 2 if empty else
-                tuple(public_pins(old[old_core[kind, slot]]) for slot in SLOTS))
+        public = signer_root / "public"
         names = re.findall(r"^voter\.[ab]\.publicKey=/public/([A-Za-z0-9_.-]+)$",
                            (root / "witness.properties").read_text(), re.M)
-        if len(set(names)) != 2 or any(not (folder / key).is_file()
-                                      for folder in (a, b) for key in names) or any(
-                                          (a / key).read_bytes() != (b / key).read_bytes() for key in names):
-            raise RuntimeError(f"{SERVICES[kind]} voters disagree on the pinned public RSA identities")
-        witness_pins[kind] = a
+        if len(names) != 2 or len(set(names)) != 2 or any(not (public / key).is_file() for key in names) or (
+                (public / names[0]).read_bytes() == (public / names[1]).read_bytes()):
+            raise RuntimeError(f"{SERVICES[kind]} needs two distinct new physical identities")
+        witness_pins[kind] = public
     for file in (runtime / "control").rglob("*"):
         if file.is_file() and file.suffix in {".ini", ".xml", ".properties"}:
             data = file.read_bytes()
@@ -987,8 +1016,9 @@ def main():
     image_libraries = args.build / "order/image/lib"
     maven_dependencies = args.build / "order/target/dependency"
     dependency_root = maven_dependencies if maven_dependencies.is_dir() else image_libraries
-    project_libraries = sorted(path for path in image_libraries.glob("*.jar")
-                               if path.name.startswith(("com.app.common-", "com.app.dc-")))
+    project_libraries = (verified_bootstrap_jars(args.build, images) if automatic_common else
+                         sorted(path for path in image_libraries.glob("*.jar")
+                                if path.name.startswith(("com.app.common-", "com.app.dc-"))))
     third_party_libraries = sorted(path for path in dependency_root.glob("*.jar")
                                    if not path.name.startswith(("com.app.common-", "com.app.dc-")))
     classpath = os.pathsep.join(str(path) for path in (*project_libraries, *third_party_libraries))
@@ -1036,7 +1066,12 @@ def main():
                 raise RuntimeError("Projection class bytes differ from the certified build")
         else:
             previous = old.get(f"dc-saas-{name}")
-            image = os.environ.get(setting, previous["Image"] if previous else default)
+            original = previous["Image"] if previous else default
+            if name == "robotsvr":
+                image = verified_robot_image(images, original, maker_settings[maker_setting] == "true",
+                                             os.environ.get(setting))
+            else:
+                image = os.environ.get(setting, original)
         run("docker", "image", "tag", read("docker", "image", "inspect", "-f", "{{.Id}}", image), reference)
         pinned[name] = {"image": reference}
     if empty:
@@ -1093,16 +1128,8 @@ def main():
             flags.extend(["-e", f"OTC_PROTECTED_CONTROL_NAMESPACE={namespace}/{kind}"])
         flags.extend(["--label", f"otc.common.client_ack_policy={phase_policy}"])
         flags.extend(voter_runtime_mounts[kind, slot])
-        if empty:
-            for entry in (slot.lower(), "public"):
-                flags.extend(["-v", f"{signer_root / entry}:/read-only-original-rsa/{entry}:ro"])
-        for mount in old_node["Mounts"]:
-            dest = mount["Destination"]
-            if dest.startswith("/read-only-original-rsa/"):
-                if mount["Type"] != "bind" or mount["RW"]:
-                    raise RuntimeError("Expected independent read-only Demo signer mounts")
-                if not empty:
-                    flags.extend(["-v", f"{mount['Source']}:{dest}:ro"])
+        for entry in (slot.lower(), "public"):
+            flags.extend(["-v", f"{signer_root / entry}:/read-only-original-rsa/{entry}:ro"])
         if phase == "hostready" and automatic_common:
             volume = f"{generation}-ready"
             peer = "B" if slot == "A" else "A"
@@ -1228,8 +1255,7 @@ def main():
             run("docker", "start", *running_support, capture=True)
 
     def tool(class_name, *arguments, native_volume=False, provision=False):
-        old_a = old[old_core["order", "A"]]
-        public = signer_root / "public" if empty else public_pins(old_a)
+        public = signer_root / "public"
         flags = ["--network", "host", "-v", f"{tools}:/tools:ro", "-v",
                  f"{runtime}/control:/control:ro", "-v", f"{public}:/public:ro"]
         if native_volume:
@@ -1258,7 +1284,12 @@ def main():
         report("Fresh MySQL, ClickHouse and ZooKeeper are healthy")
         for migration in sorted((REPO / "mysql/migrations").glob("*.sql")):
             report(f"Applying {migration.name}")
-            sql(migration.read_text())
+            try:
+                sql(migration.read_text())
+            except subprocess.CalledProcessError as failure:
+                code = re.search(r"ERROR [0-9]+ \([A-Z0-9]+\) at line [0-9]+", failure.stderr or "")
+                detail = code.group(0) if code else "MySQL rejected migration"
+                raise RuntimeError(f"{migration.name}: {detail}") from failure
         admin = shlex.split(config["PLATFORM_ADMIN_USERNAME"])[0]
         password = shlex.split(config["PLATFORM_ADMIN_PASSWORD"])[0]
         if not re.fullmatch(r"[A-Za-z0-9_.@-]{3,64}", admin) or not password or password == "replace-with-generated-secret":

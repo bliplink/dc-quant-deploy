@@ -81,6 +81,7 @@ def compile_notification(source, libraries, java, work, m2):
 
 
 def main():
+    from mac_demo_local_base import local_base, verify_base
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('verified_build',type=Path)
     parser.add_argument('gateway_api_source',type=Path)
@@ -120,14 +121,16 @@ def main():
         context=work/kind;target=context/'classes'/REL.with_suffix('.class');target.parent.mkdir(parents=True)
         shutil.copy2(expected,target)
         # An application class override, with the same Common/shared JARs.
-        (context/'Dockerfile').write_text('FROM '+base_id+'\nCOPY classes/ /srv/dc/dc/'+service+'/classes/\n'
+        tag=local_base(base_id)
+        (context/'Dockerfile').write_text('FROM '+tag+'\nCOPY classes/ /srv/dc/dc/'+service+'/classes/\n'
             +'LABEL dc.demo.recovery.base='+base_id+' dc.demo.recovery.'+kind+'.application.sha256='+compiled
             +' dc.demo.notification.fanout.source.revision='+revision+' dc.demo.notification.fanout.class.sha256='+compiled+'\n')
         # The base carries the application and exact dependency bytes. A class
         # hash alone would let a later build overwrite another release's tag.
         image='local/otc-mac-demo-'+kind+'-fanout:'+base_id.removeprefix('sha256:')[:12]+'-'+compiled[:12]
         with (context/'build.log').open('x') as log:
-            run('docker','build','-t',image,context,stdout=log,stderr=subprocess.STDOUT)
+            run('docker','build','--network','none','-t',image,context,stdout=log,stderr=subprocess.STDOUT)
+        verify_base(tag,base_id)
         actual=read('docker','run','--rm','--network','none','--entrypoint','sha256sum',image,
             '/srv/dc/dc/'+service+'/classes/'+str(REL.with_suffix('.class')),
             '/srv/dc/dc/'+service+'/lib/com.app.common-mac-demo.jar',

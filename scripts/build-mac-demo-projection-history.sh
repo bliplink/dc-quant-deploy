@@ -75,7 +75,8 @@ COPY compiled.sha256 /srv/dc/dc/ProjectionSvr/t554-compiled.sha256
 ARG DIGEST
 LABEL dc.demo.projection.history.sha256=${DIGEST}
 DOCKERFILE
-docker build --build-arg "BASE=$base" --build-arg "DIGEST=$digest" -t "$image" "$out/image" > "$out/docker.log" 2>&1
+base="$(python3 "$(dirname "$0")/mac_demo_local_base.py" "$base_id")"
+docker build --network none --build-arg "BASE=$base" --build-arg "DIGEST=$digest" -t "$image" "$out/image" > "$out/docker.log" 2>&1
 [[ "$(docker image inspect "$base" --format '{{.Id}}')" == "$base_id" ]]
 docker run --rm --network none --entrypoint sh "$image" -ec \
   'cd /srv/dc/dc/ProjectionSvr/classes && sha256sum -c ../t554-compiled.sha256' > "$out/image-check.log"

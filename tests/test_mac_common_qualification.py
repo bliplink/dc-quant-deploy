@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import hashlib
 import os
 import runpy
 import subprocess
@@ -11,6 +12,53 @@ QUALIFY = runpy.run_path(str(ROOT / 'scripts/qualify-mac-common-candidate.py'))
 
 
 class ProtectedInstallEvidenceTest(unittest.TestCase):
+    def test_funded_robot_is_pinned_before_stopping_any_service(self):
+        from unittest.mock import patch
+        check = runpy.run_path(str(ROOT / "scripts/mac-demo-fresh.py"))["verified_robot_image"]
+        image = "sha256:" + "a" * 64
+        revision = "b" * 40
+        pins = {"MAC_DEMO_ROBOT_IMAGE": image, "robot_revision": revision}
+        with self.assertRaises(RuntimeError):
+            check({}, "old", True)
+        with self.assertRaises(RuntimeError):
+            check(pins, "old", True, "conflict")
+        with patch.dict(check.__globals__, read=lambda *args: f"{image} {revision} 1"):
+            self.assertEqual(image, check(pins, "old", True))
+        with patch.dict(check.__globals__, read=lambda *args: f"{image} {revision} 0"):
+            with self.assertRaises(RuntimeError):
+                check(pins, "old", True)
+        self.assertEqual("internal", check({}, "internal", False))
+
+    def test_bootstrap_must_load_exactly_the_verified_common_and_shared_jars(self):
+        check = runpy.run_path(str(ROOT / "scripts/mac-demo-fresh.py"))["verified_bootstrap_jars"]
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            lib = build / "order/image/lib"
+            lib.mkdir(parents=True)
+            common = lib / "com.app.common-mac-demo.jar"
+            shared = lib / "com.app.dc-mac-demo.jar"
+            common.write_bytes(b"tested")
+            shared.write_bytes(b"shared")
+            images = {"common_sha256": hashlib.sha256(b"tested").hexdigest(),
+                      "shared_sha256": hashlib.sha256(b"shared").hexdigest()}
+            self.assertEqual([common, shared], check(build, images))
+            extra = lib / "com.app.common-another.jar"
+            extra.write_bytes(b"tested")
+            with self.assertRaises(RuntimeError):
+                check(build, images)
+            extra.unlink()
+            common.write_bytes(b"old")
+            with self.assertRaises(RuntimeError):
+                check(build, images)
+            common.unlink()
+            with self.assertRaises(RuntimeError):
+                check(build, images)
+            extra = build / "tested.jar"
+            extra.write_bytes(b"tested")
+            common.symlink_to(extra)
+            with self.assertRaises(RuntimeError):
+                check(build, images)
+
     def test_each_witness_receives_only_its_own_observed_creation_identity(self):
         fresh = runpy.run_path(str(ROOT / "scripts/mac-demo-fresh.py"))
         with tempfile.TemporaryDirectory() as folder:

@@ -14,6 +14,7 @@ def read(*args):
 
 
 def main():
+    from mac_demo_local_base import local_base, verify_base
     if len(sys.argv)!=4:
         raise SystemExit('usage: build-mac-demo-gateway-dependencies.py QUALIFIED_GATEWAY_IMAGE CORE_BUILD NEW_OUTPUT')
     image,build,out=sys.argv[1],Path(sys.argv[2]).resolve(strict=True),Path(sys.argv[3]).absolute()
@@ -29,12 +30,14 @@ def main():
         assert hashlib.sha256((build/source).read_bytes()).hexdigest()==values[key]
         shutil.copy2(build/source,out/'lib'/target)
     candidate='local/otc-mac-demo-gateway:'+values['common_sha256'][:12]+'-'+values['shared_sha256'][:12]+'-'+revision[:8]
-    (out/'Dockerfile').write_text('FROM '+base['Id']+'\n'
+    tag=local_base(base['Id'])
+    (out/'Dockerfile').write_text('FROM '+tag+'\n'
         +'RUN rm -f /srv/dc/dc/GW/lib/com.app.common-*.jar /srv/dc/dc/GW/lib/com.app.dc-*.jar\n'
         +'COPY lib/ /srv/dc/dc/GW/lib/\nLABEL dc.common.jar.sha256='+values['common_sha256']
         +' dc.common.revision='+values['common_revision']+' dc.shared.jar.sha256='+values['shared_sha256']+'\n')
     with (out/'build.log').open('x') as log:
-        subprocess.run(['docker','build','-t',candidate,str(out)],check=True,stdout=log,stderr=subprocess.STDOUT)
+        subprocess.run(['docker','build','--network','none','-t',candidate,str(out)],check=True,stdout=log,stderr=subprocess.STDOUT)
+    verify_base(tag,base['Id'])
     actual=read('docker','run','--rm','--network','none','--entrypoint','sha256sum',candidate,
                 '/srv/dc/dc/GW/lib/com.app.common-mac-demo.jar','/srv/dc/dc/GW/lib/com.app.dc-mac-demo.jar')
     assert [x.split()[0] for x in actual.splitlines()]==[values['common_sha256'],values['shared_sha256']]

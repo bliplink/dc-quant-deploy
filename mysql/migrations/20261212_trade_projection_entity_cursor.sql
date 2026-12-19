@@ -13,6 +13,27 @@ PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+-- ProjectionSvr starts only after migrations. Install its nullable predecessor
+-- coordinates before indexing them. Existing events must never be assigned
+-- invented predecessor coordinates.
+SET @ddl := IF(EXISTS (
+  SELECT 1 FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'dc_trade_projection_event'
+    AND column_name = 'previous_epoch'
+), 'DO 0', 'ALTER TABLE dc_trade_projection_event ADD COLUMN previous_epoch BIGINT NULL');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl := IF(EXISTS (
+  SELECT 1 FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'dc_trade_projection_event'
+    AND column_name = 'previous_seq'
+), 'DO 0', 'ALTER TABLE dc_trade_projection_event ADD COLUMN previous_seq BIGINT NULL');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 -- The retained Projection image predates both covering indexes. Match its
 -- current source schema so source-range and predecessor audits also work.
 SET @missing_audit_cursor := (
