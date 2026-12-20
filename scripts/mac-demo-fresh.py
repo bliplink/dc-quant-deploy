@@ -295,17 +295,37 @@ def update_properties(content, values):
     return content
 
 
-def common_replication_settings(kind, slot, phase):
+WAL_HOURS_KEY = "common.strict.wal.archiveRetentionHours"
+
+
+def wal_retention_hours(path=None):
+    if path is None:
+        path = REPO / "config/simulation-common/wal-retention.properties"
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+             if line.strip() and not line.lstrip().startswith("#")]
+    if len(lines) == 1:
+        key, sep, hours = lines[0].partition("=")
+        hours = hours.strip()
+        if (sep and key.strip() == WAL_HOURS_KEY and re.fullmatch(r"[1-9][0-9]{0,12}", hours)
+                and int(hours) <= (2**63 - 1) // 3600000):
+            return hours
+    raise ValueError(f"{path} requires exactly one positive, whole-hour {WAL_HOURS_KEY}")
+
+
+def common_replication_settings(kind, slot, phase, archive_hours=None):
     if kind not in SERVICES or slot not in SLOTS or phase not in (
             "birth", "install", "home", "stage", "hostready"):
         raise ValueError("Expected one actual Mac Common voter and bootstrap phase")
     base = (28220 if phase == "hostready" else 28120) + (2 if kind == "trade" else 0)
     service = SERVICES[kind]
     prefix = kind + ".common.nodeRuntime."
-    return {
+    values = {
         prefix + "bindPort": str(base + (slot == "B")),
         prefix + "nettyPeers": f"{service}A@127.0.0.1:{base},{service}B@127.0.0.1:{base + 1}",
     }
+    if phase == "hostready":
+        values[WAL_HOURS_KEY] = wal_retention_hours() if archive_hours is None else archive_hours
+    return values
 
 
 def require_common_replication_ports(phase, additional_ports=()):
@@ -740,6 +760,7 @@ def main():
     parser.add_argument("--empty-reference", type=Path,
                         help="Protected image and launch reference captured from the retired local Demo")
     args = parser.parse_args()
+    archive_hours = wal_retention_hours()
     if (args.order_idempotency_max_entries is not None
             and not 1 <= args.order_idempotency_max_entries <= 2147483647):
         parser.error("Order request-ID capacity must be a positive Java integer")
@@ -947,7 +968,7 @@ def main():
             content = source.read_text()
             if f"/otc/{PREVIOUS}/{kind}" not in content:
                 raise RuntimeError(f"Template is missing the expected signed Common namespace: {source}")
-            content = update_properties(content, common_replication_settings(kind, slot, phase))
+            content = update_properties(content, common_replication_settings(kind, slot, phase, archive_hours))
             if kind == "order" and args.order_idempotency_max_entries is not None:
                 content = update_properties(content, {
                     "order.cluster.idempotency.maxTerminalEntries": args.order_idempotency_max_entries,

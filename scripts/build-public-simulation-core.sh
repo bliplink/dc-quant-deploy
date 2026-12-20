@@ -11,6 +11,7 @@ for module in gateway-api common shared order trade market-data gateway; do
   mkdir "$work/$module"
   git -C "$root/sources/$module" archive "$(git -C "$root" rev-parse "HEAD:sources/$module")" | tar -x -C "$work/$module"
 done
+python3 "$root/tests/check_wal_archive_consumers.py" "$work"
 build=(mvn -B -ntp "-Dmaven.repo.local=$work/m2" -Dproject.build.outputTimestamp=2000-01-01T00:00:00Z)
 for module in gateway-api/gateway-api-java/gateway-api common shared; do
   "${build[@]}" -f "$work/$module/pom.xml" -Dmaven.test.skip=true install
@@ -56,7 +57,12 @@ import sys
 seal = json.load(open(sys.argv[1]))
 if seal["common_sha256"] != sys.argv[2]:
     raise SystemExit("Physical qualification belongs to another Common JAR")
-print(sys.argv[2] if isinstance(seal.get("automatic_wal_rotation_and_raw_reclaim"), dict) else "")
+reclaim = seal["automatic_wal_rotation_and_raw_reclaim"]
+if (reclaim["archive_expiry"]["expired_copies"] != 2
+        or reclaim["archive_expiry"]["consumer_epoch"] != 4
+        or reclaim["same_epoch_segments"]["resumed_interrupted_unlink"] is not True):
+    raise SystemExit("WAL expiry and interrupted raw reclamation must both pass")
+print(sys.argv[2])
 PYRECLAIM
 )"
 if [[ -n "$reclaim_sha" ]]; then

@@ -433,7 +433,7 @@ def read_restarted_wal(current, old, asymmetric, side):
 
 def verify_automatic_wal_reclaim(directory, require_concurrent_read=False,
                                  original_epoch=2, restart_epoch=4, restart_head=2,
-                                 original_head=1, rebased=False, segmented=False):
+                                 original_head=1, rebased=False, segmented=False, expired=False):
     """Audit physical compressed originals and post-cold-restart commits.
     Java's independent RSA/fencing drill remains the authority; this file
     consistency check alone cannot produce a P0 success or grant."""
@@ -444,10 +444,16 @@ def verify_automatic_wal_reclaim(directory, require_concurrent_read=False,
         if (old / "business.wal").exists() or (old / "business.wal").is_symlink():
             raise ValueError("Automatic WAL reclaim did not remove the retired raw copy")
         archives = list((old / "sealed-wal-history").glob("*.wal.gz"))
-        if len(archives) != 1 or archives[0].is_symlink():
-            raise ValueError("Automatic WAL reclaim lacks one original compressed copy")
-        with gzip.open(archives[0], "rb") as source:
-            raw = source.read(1024 * 1024 + 1)
+        if expired:
+            archive_dir = old / "sealed-wal-history"
+            if (not archive_dir.is_dir() or archive_dir.is_symlink() or any(archive_dir.iterdir())):
+                raise ValueError("Expired strict archive still present or directory missing")
+            raw = (directory / ("pre-reclaim-" + side + ".wal")).read_bytes()
+        else:
+            if len(archives) != 1 or archives[0].is_symlink():
+                raise ValueError("Automatic WAL reclaim lacks one original compressed copy")
+            with gzip.open(archives[0], "rb") as source:
+                raw = source.read(1024 * 1024 + 1)
         if not 0 < len(raw) <= 1024 * 1024:
             raise ValueError("Unexpected automatic reclaim fixture WAL size")
         if len(raw) < 28:
@@ -468,7 +474,7 @@ def verify_automatic_wal_reclaim(directory, require_concurrent_read=False,
         if position != len(raw):
             raise ValueError("Reclaimed history exceeds its original committed frontier")
         prefix = hashlib.sha256(raw).hexdigest()
-        if archives[0].name != "P000-epoch" + str(original_epoch) + "-seq" + str(original_head) + "-" + prefix + ".wal.gz":
+        if not expired and archives[0].name != "P000-epoch" + str(original_epoch) + "-seq" + str(original_head) + "-" + prefix + ".wal.gz":
             raise ValueError("Compressed original lost its certified coordinates")
         live = read_restarted_wal(current, old, segmented, side)
         for epoch, data, expected_head in ((old, raw, original_head), (current, live, restart_head)):
@@ -497,13 +503,54 @@ def verify_automatic_wal_reclaim(directory, require_concurrent_read=False,
     return proof
 
 
-def verify_retired_index_compaction(directory, segmented=False):
+def verify_interrupted_wal_reclaim(log):
+    """One physical interrupted cleanup between live reads and both cold replays."""
+    positions = []
+    for marker in ("T554_SEGMENTED_INDEX_ACTUAL_REGISTRY_READ_DURING_WAL_RECLAIM_PASS",
+                   "T554_SEGMENTED_INTERRUPTED_UNLINK_AUTOMATIC_RESUME_PASS",
+                   "T554_SEGMENTED_INDEX_COMPACTED_HISTORY_BOTH_PHYSICAL_VOTERS_RESTART_REPLAY_AND_NEW_QUORUM_ACK_PASS"):
+        found = list(re.finditer(r"^[.]*" + marker + "$", log, re.M))
+        if len(found) != 1:
+            raise ValueError("Interrupted WAL reclamation requires a unique physical retry and cold replay")
+        positions.append(found[0].start())
+    if positions != sorted(positions):
+        raise ValueError("Interrupted WAL reclamation evidence is out of order")
+    return True
+
+
+def verify_archive_expiry(directory, log):
+    offset = -1
+    for event in ("EXPIRY_INDEX_REBASED", "EXPIRE_ACTUAL_REGISTRY_READ_DURING_WAL_RECLAIM",
+                  "EXPIRE_AUTOMATIC_STRICT_RAW_RECLAIM_BOTH_AUTHENTICATED_HISTORIES_PRESERVED",
+                  "EXPIRE_LAGGING_CONSUMER_BLOCKS_THEN_DUAL_ARCHIVE_EXPIRY",
+                  "EXPIRE_COMPACTED_HISTORY_BOTH_PHYSICAL_VOTERS_RESTART_REPLAY_AND_NEW_QUORUM_ACK"):
+        markers = list(re.finditer(r"^[.]*T554_" + event + "_PASS$", log, re.M))
+        if len(markers) != 1 or markers[0].start() <= offset:
+            raise ValueError("Incomplete or unordered archive expiry evidence")
+        offset = markers[0].start()
+    if (directory / "consumer-e4").read_text() != "4":
+        raise ValueError("Consumer did not durably advance to E4")
+    for side in ("a", "b"):
+        for name in ("-consumer-behind", "-compact-cold-proof"):
+            if not (directory / (side + name)).is_file():
+                raise ValueError("Missing physical consumer lag or restart evidence")
+        node = "DemoSvr" + side.upper()
+        events = (directory / (node + ".before-expiry-restart.log")).read_text()
+        if len(re.findall(r"^COMMON_RETIRED_STRICT_ARCHIVE_EXPIRED service=DemoSvr node=" + node
+                          + r" partition=P000 bytes=[1-9][0-9]*$", events, re.M)) != 1:
+            raise ValueError("Missing per-voter archive expiry")
+    proof = verify_retired_index_compaction(directory, expired=True)
+    proof.update(consumer_epoch=4, expired_copies=2)
+    return proof
+
+
+def verify_retired_index_compaction(directory, segmented=False, expired=False):
     """Retain both original RSA vote payloads after real live/cold Java checks."""
     expected_a, expected_b = ("62", "31") if segmented else ("0", "2480")
     if ((directory / "DemoSvrA.rotation-bytes").read_text() != expected_a
             or (directory / "DemoSvrB.rotation-bytes").read_text() != expected_b):
         raise ValueError("Retired index drill lacks the original one-sided rotation settings")
-    proof = verify_automatic_wal_reclaim(directory, True, original_head=80, rebased=True, segmented=segmented)
+    proof = verify_automatic_wal_reclaim(directory, True, original_head=80, rebased=True, segmented=segmented, expired=expired)
     sizes, originals = [], []
     for side, node in (("a", "DemoSvrA"), ("b", "DemoSvrB")):
         before = (directory / ("pre-reclaim-" + side + "-index/commits.wal")).read_bytes()
@@ -723,6 +770,11 @@ def main():
                     raise ValueError("Same-Epoch segments lack verified physical replay or reclaim")
             wal_reclaim["same_epoch_segments"] = verify_retired_index_compaction(
                 evidence_root / "segmented-wal", segmented=True)
+            if "T554_SEGMENTED_INTERRUPTED_UNLINK_AUTOMATIC_RESUME_PASS" in poison_source.read_text():
+                wal_reclaim["same_epoch_segments"]["resumed_interrupted_unlink"] = verify_interrupted_wal_reclaim(log)
+        if "expiredStrictArchivesRequireConsumersAndBothInstalledCheckpointsBeforeColdRestart" in poison_source.read_text():
+            scenarios.append("expire-archives")
+            wal_reclaim["archive_expiry"] = verify_archive_expiry(evidence_root / "expire-archives", log)
         for scenario in scenarios:
             directory = evidence_root / scenario
             for required in ("DemoSvrA.log", "DemoSvrB.log", "final-manifest.txt"):

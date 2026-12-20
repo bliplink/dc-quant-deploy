@@ -57,6 +57,7 @@ def prepare(out, zk_port, voter_service_ports=None):
         raise ValueError("Expected a new sim-demo-YYYYMMDD-HHMMSS directory")
     if not 1 <= zk_port <= 65535:
         raise ValueError("Invalid ZooKeeper port")
+    archive_hours = common.wal_retention_hours()
     os.umask(0o077)
     out.mkdir(mode=0o700)
     namespace = "/otc/" + out.name
@@ -76,7 +77,7 @@ def prepare(out, zk_port, voter_service_ports=None):
                     "@LOCAL_PRIVATE_KEY@": recovery[slot][0], "@PEER_PUBLIC_KEY@": recovery[peer][1]}
             for phase in template["slots"][slot]["phases"]:
                 properties = expand(template, slot, phase, kind, subs)
-                properties.update(common.common_replication_settings(kind, slot, phase))
+                properties.update(common.common_replication_settings(kind, slot, phase, archive_hours))
                 discovery_port = f"{kind}.common.gatewayDiscovery.port"
                 if voter_service_ports is not None and discovery_port in properties:
                     properties[discovery_port] = str(voter_service_ports[kind, slot])

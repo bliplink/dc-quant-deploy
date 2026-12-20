@@ -12,6 +12,17 @@ SEAL = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/finaliz
 
 
 class PhysicalEvidenceSealTest(unittest.TestCase):
+    def test_interrupted_reclaim_requires_one_retry_before_cold_restart(self):
+        verify = SEAL['verify_interrupted_wal_reclaim']
+        read = "T554_SEGMENTED_INDEX_ACTUAL_REGISTRY_READ_DURING_WAL_RECLAIM_PASS"
+        retry = "T554_SEGMENTED_INTERRUPTED_UNLINK_AUTOMATIC_RESUME_PASS"
+        cold = "T554_SEGMENTED_INDEX_COMPACTED_HISTORY_BOTH_PHYSICAL_VOTERS_RESTART_REPLAY_AND_NEW_QUORUM_ACK_PASS"
+        self.assertTrue(verify("\n".join([read, "." + retry, cold])))
+        for events in ([read, cold], [read, retry, retry, cold], [read, cold, retry],
+                       [read, "not verified " + retry, cold], [read, retry]):
+            with self.assertRaises(ValueError):
+                verify("\n".join(events))
+
     def test_asymmetric_restart_requires_contiguous_bytes_and_no_retired_suffix(self):
         load = SEAL['read_restarted_wal']
         with tempfile.TemporaryDirectory() as temp:
@@ -137,6 +148,40 @@ class PhysicalEvidenceSealTest(unittest.TestCase):
             marker.write_text(good.replace('originalVotes=true', 'originalVotes=false'))
             with self.assertRaises(ValueError):
                 SEAL['verify_retired_index_compaction'](root)
+
+            marker.write_text(good)
+            log = "\n".join("T554_" + name + "_PASS" for name in (
+                "EXPIRY_INDEX_REBASED", "EXPIRE_ACTUAL_REGISTRY_READ_DURING_WAL_RECLAIM",
+                "EXPIRE_AUTOMATIC_STRICT_RAW_RECLAIM_BOTH_AUTHENTICATED_HISTORIES_PRESERVED",
+                "EXPIRE_LAGGING_CONSUMER_BLOCKS_THEN_DUAL_ARCHIVE_EXPIRY",
+                "EXPIRE_COMPACTED_HISTORY_BOTH_PHYSICAL_VOTERS_RESTART_REPLAY_AND_NEW_QUORUM_ACK"))
+            verify = SEAL['verify_archive_expiry']
+            for side in ("a", "b"):
+                node = "DemoSvr" + side.upper()
+                (root / (side + "-consumer-behind")).touch()
+                (root / (side + "-compact-cold-proof")).touch()
+                voter_log = root / (node + ".before-expiry-restart.log")
+                voter_log.write_text(f"COMMON_RETIRED_STRICT_ARCHIVE_EXPIRED service=DemoSvr node={node} partition=P000 bytes=677\n")
+            (root / 'consumer-e4').write_text("4")
+            copies = list(root.rglob("*.wal.gz"))
+            self.assertEqual(2, len(copies))
+            for copy in copies:
+                with self.assertRaises(ValueError):
+                    verify(root, log)
+                copy.unlink()
+            self.assertEqual(2, verify(root, log)["expired_copies"])
+            with self.assertRaises(ValueError):
+                SEAL['verify_retired_index_compaction'](root)
+            for broken in (log.split("\n", 1)[1], log + "\n" + log, "\n".join(reversed(log.splitlines()))):
+                with self.assertRaises(ValueError):
+                    verify(root, broken)
+            (root / 'consumer-e4').write_text("2")
+            with self.assertRaises(ValueError):
+                verify(root, log)
+            (root / 'consumer-e4').write_text("4")
+            voter_log.write_text("")
+            with self.assertRaises(ValueError):
+                verify(root, log)
 
     def test_native_test_count_includes_inline_and_parameterized_annotations(self):
         source = "@Test\npublic void first() {}\n    @Test public void second() {}\n@Test(timeout=1) public void third() {}\n// @Test ignored comment\n"
