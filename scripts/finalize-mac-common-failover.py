@@ -44,6 +44,8 @@ NORMAL_ASYNC_PIPELINE_KILL = re.compile(
     r"^[.]*T554_NORMAL_DUAL_ASYNC_64_PRIMARY_SIGKILL_REAL_WITNESS_HOME_PASS "
     r"backupCommittedHead=([1-9][0-9]*) originalLocalHead=65 originalPrimaryWalUnchanged=true "
     r"backupCommittedPrefixUnchanged=true uncommittedTailExcluded=true home128Each=true$", re.M)
+NORMAL_ASYNC_GROUPS_KILL = re.compile(
+    NORMAL_ASYNC_PIPELINE_KILL.pattern.replace("ASYNC_64_PRIMARY", "ASYNC_GROUPS_8X8_PRIMARY"), re.M)
 NORMAL_ASYNC_BACKUP_EXPIRY = re.compile(
     r"^[.]*T554_NORMAL_DUAL_ASYNC_BACKUP_EXPIRY_PRESERVES_ACK_AND_CONTINUES_PASS$", re.M)
 NORMAL_ASYNC_MIXED_STRICT_TAIL = re.compile(
@@ -407,6 +409,20 @@ def verify_async_pipeline_primary_prefixes(directory):
             raise ValueError('Full queue recovery frontier differs from its original persisted head')
 
 
+def verify_grouped_async_primary_crash(directory, log):
+    """Check the eight signed reads and the actual recovered RF2 prefix independently."""
+    markers = NORMAL_ASYNC_GROUPS_KILL.findall(log)
+    if len(markers) != 1 or int(markers[0]) not in range(1, 66, 8):
+        raise ValueError("Missing grouped crash proof or partial group at backup")
+    verify_async_pipeline_primary_prefixes(directory)
+    if (directory / "a-grouped-local-heads").read_text() != "".join(
+            f"{head}\n" for head in range(9, 66, 8)):
+        raise ValueError("Missing one or more original LOCAL group boundaries")
+    frontier = (directory / "authenticated-fixture-frontier-P000-2.txt").read_text()
+    if not frontier.startswith(f"head={markers[0]} "):
+        raise ValueError("Grouped crash marker differs from authenticated backup prefix")
+
+
 def declared_junit_tests(source):
     return len(re.findall(r"^\s*@Test(?=\s|\(|$)", source, re.M))
 
@@ -701,6 +717,9 @@ def main():
             markers = NORMAL_ASYNC_PIPELINE_KILL.findall(log)
             if len(markers) != 1 or not 1 <= int(markers[0]) <= 65:
                 raise ValueError("Common full async queue primary crash proof is incomplete")
+        grouped_scenario = "normal-dual-async-pipeline-64-grouped-primary-kill"
+        if "eightLocalGroupsPrimaryKilledReturnsOnlyTheAuthenticatedBackupPrefix" in poison_source.read_text():
+            scenarios.append(grouped_scenario)
         if "normalDualAsyncBackupNodeExpiryPreservesLocalAckAndContinuesWriting" in poison_source.read_text():
             scenarios.append("normal-dual-async-backup-expiry")
             required_proof = NORMAL_ASYNC_MIXED_STRICT_TAIL if mixed_strict_tail else NORMAL_ASYNC_BACKUP_EXPIRY
@@ -823,7 +842,9 @@ def main():
                 if (scenario.endswith("primary-kill")
                         and not (directory / "DemoSvrA.attempt-0.log").is_file()):
                     raise ValueError("Common normal async killed primary log is missing")
-                if scenario == "normal-dual-async-pipeline-64-primary-kill":
+                if scenario == grouped_scenario:
+                    verify_grouped_async_primary_crash(directory, log)
+                elif scenario == "normal-dual-async-pipeline-64-primary-kill":
                     verify_async_pipeline_primary_prefixes(directory)
                 elif scenario.endswith("primary-kill"):
                     if cumulative_marker and not (directory / "authenticated-fixture-frontier-P000-2.txt").is_file():
@@ -896,6 +917,7 @@ def main():
                                   "normal-dual-async-backup-expiry"}.issubset(poison_evidence),
             "normal_dual_async_max_pending_per_partition": 64 if "normal-dual-async-pipeline-64" in poison_evidence else 1,
             "normal_dual_async_pipeline_physical_proof": "normal-dual-async-pipeline-64" in poison_evidence,
+            "normal_dual_async_grouped_primary_crash": "normal-dual-async-pipeline-64-grouped-primary-kill" in poison_evidence,
             "normal_dual_async_full_queue_primary_crash": "normal-dual-async-pipeline-64-primary-kill" in poison_evidence,
             "normal_dual_async_current_local_history": bool(poison_evidence)
                 and '"a-local-history-read-before-peer"' in poison_source.read_text(),

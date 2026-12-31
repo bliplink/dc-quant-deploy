@@ -326,6 +326,21 @@ class PhysicalEvidenceSealTest(unittest.TestCase):
                 frontier = root / 'authenticated-fixture-frontier-P000-2.txt'
                 frontier.write_text('head=' + str(head) + ' sha256=' + hashlib.sha256(raw).hexdigest() + '\n')
                 SEAL['verify_async_pipeline_primary_prefixes'](root)
+                grouped = SEAL['verify_grouped_async_primary_crash']
+                marker = ('T554_NORMAL_DUAL_ASYNC_GROUPS_8X8_PRIMARY_SIGKILL_REAL_WITNESS_HOME_PASS '
+                          f'backupCommittedHead={head} originalLocalHead=65 originalPrimaryWalUnchanged=true '
+                          'backupCommittedPrefixUnchanged=true uncommittedTailExcluded=true home128Each=true\n')
+                boundaries = root / 'a-grouped-local-heads'
+                boundaries.write_text('9\n17\n25\n33\n41\n49\n57\n65\n')
+                grouped(root, marker)
+                for invalid in ('', marker * 2, marker.replace('GROUPS_8X8', '64'),
+                                marker.replace(f'Head={head} ', 'Head=17 ', 1),
+                                marker.replace(f'Head={head} ', 'Head=2 ', 1)):
+                    with self.assertRaises(ValueError):
+                        grouped(root, invalid)
+                boundaries.write_text('9\n17\n25\n33\n49\n57\n65\n')
+                with self.assertRaises(ValueError):
+                    grouped(root, marker)
                 frontier.write_text('head=66 sha256=' + hashlib.sha256(raw).hexdigest() + '\n')
                 with self.assertRaises(ValueError):
                     SEAL['verify_async_pipeline_primary_prefixes'](root)
