@@ -16,7 +16,7 @@ trap 'rm -rf "$scratch"' EXIT
 scratch="$(cd "$scratch" && pwd -P)"
 mkdir "$scratch/classes"
 src="$root/tests/fixtures/performance"
-sources=("$src"/Common{Commit,WalReopen,Force}Perf.java)
+sources=("$src"/Common{Commit,Dependency,WalReopen,Force}Perf.java)
 if [[ "${1:-}" == maintenance ]]; then
     sources+=("$src/CommonMaintenancePerf.java")
 fi
@@ -46,7 +46,7 @@ case "${1:-}" in
     *)
         keys="$(cd "${MAC_DEMO_TEST_RSA_KEYS:?use independent Demo test keys only}" && pwd -P)"
         [[ $# -gt 0 ]] || set -- 1 8 0
-        opts+=("-DbatchWaitUs=${BATCH_WAIT_US:-0}" "-DstrictPhases=${STRICT_PHASES:-false}" "-DtraceStalls=${TRACE_STALLS:-false}" "-Dpartitions=${PARTITIONS:-1}" "-Dbytes=${BYTES:-1024}" "-Drate=${RATE:-1000}"
+        opts+=("-DdependencyChain=${DEPENDENCY_CHAIN:-false}" "-DdelayedReads=${DELAYED_READS:-false}" "-DbatchWaitUs=${BATCH_WAIT_US:-0}" "-DstrictPhases=${STRICT_PHASES:-false}" "-DtraceStalls=${TRACE_STALLS:-false}" "-Dpartitions=${PARTITIONS:-1}" "-Dbytes=${BYTES:-1024}" "-Drate=${RATE:-1000}"
                "-Dcount=${COUNT:-5000}" "-Dwarm=${WARM:-400}")
         main=com.app.common.replication.CommonCommitPerf
         if [[ -n "${BENCH_IMAGE:-}" ]]; then

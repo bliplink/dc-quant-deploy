@@ -36,6 +36,29 @@ public final class CommonWalReopenPerf {
                 after,retain!=null,duration/1e6);
     }
 
+    // The 16-entry hot position cache is shared by projection, replica and
+    // point reads. Interleave enough tail reads to evict the delayed reader.
+    private static void laggedReader(CommonFileBusinessWal wal,int n)throws Exception {
+        String hash=wal.requireFsyncedPrefix(1,n);
+        long[] ns=new long[9];
+        for(int i=0;i<ns.length;i++){
+            int after=n-4096+i*7;
+            for(int j=n-48;j<n-16;j++)
+                wal.readCertifiedWindow(1,n,hash,j,1,1048576);
+            long start=System.nanoTime();
+            List<CommonFileBusinessWal.CommittedWalFrame> window=wal.readCertifiedWindow(
+                    1,n,hash,after,16,1048576);
+            ns[i]=System.nanoTime()-start;
+            if(window.size()!=16)throw new AssertionError("short delayed read");
+            for(int j=0;j<16;j++)
+                if(window.get(j).sequence!=after+j+1 || !Arrays.equals(window.get(j).bytes(),new byte[1024]))
+                    throw new AssertionError("unexpected delayed frame");
+        }
+        Arrays.sort(ns);
+        System.out.printf(Locale.ROOT,"frames=%d delayed_reader_samples=%d medianMs=%.3f maxMs=%.3f%n",
+                n,ns.length,ns[ns.length/2]/1e6,ns[ns.length-1]/1e6);
+    }
+
     public static void main(String[] args)throws Exception {
         Path dir=Files.createTempDirectory("otc-reopen-");
         Path file=dir.resolve("business.wal");
@@ -45,6 +68,9 @@ public final class CommonWalReopenPerf {
                 List<byte[]> group=Collections.nCopies(64,new byte[1024]);
                 for(int i=1;i<=n;i+=64)
                     DurableWalGroupCommit.forceThenPublish(1,i,group,wal.writer());
+            }
+            try(CommonFileBusinessWal wal=new CommonFileBusinessWal(file,1)){
+                laggedReader(wal,n);
             }
             for(int i=0;i<5;i++){
                 long start=System.nanoTime();

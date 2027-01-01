@@ -57,10 +57,14 @@ public final class CommonCommitPerf {
                 int bytes,CertifiedBusinessCommandBoundary.BatchCommandEncoder staged,CommonCommitPerf run)throws Exception;
     }
     private LocalBatch localBatch;
+    private final boolean chain=Boolean.getBoolean("dependencyChain");
+    private int bytesFor(String id){
+        return chain?((id.charAt(3)-'0')%2==0?1660:7250):payloadBytes;
+    }
     byte[] payload(String id,long seq){
         // Leave the low seven bytes for the local sequence. A misplaced
         // frame with the same sequence on a different lane must not pass.
-        return ByteBuffer.allocate(payloadBytes).putLong(seq).put(0,(byte)id.charAt(3)).array();
+        return ByteBuffer.allocate(bytesFor(id)).putLong(seq).put(0,(byte)id.charAt(3)).array();
     }
     static void check(boolean ok){if(!ok)throw new AssertionError();}
     private static final class Resources implements AutoCloseable {
@@ -87,6 +91,9 @@ public final class CommonCommitPerf {
     private final int payloadBytes=Integer.getInteger("bytes",1024);
     private long[] elapsed,queue,service;
     // Diagnostic only. Sample our own long-running calls, never another JVM.
+    // Reproduce a lagging projection on the same serialized partition.
+    // The scheduled arrival clock continues while each read holds the lane.
+    private final boolean delayedReads=Boolean.getBoolean("delayedReads");
     private final boolean trace=Boolean.getBoolean("traceStalls");
     private static final class Lane {
         volatile long began;
@@ -250,6 +257,10 @@ public final class CommonCommitPerf {
                 batchWaitUs<0 || batchWaitUs>8000 || (batchWaitUs!=0 && rate==0) ||
                 payloadBytes<8 || payloadBytes>65536)
             throw new IllegalArgumentException("invalid count, warm, partitions, bytes, rate or batch wait");
+        if(delayedReads && (warm<512 || count/partitions<=192))
+            throw new IllegalArgumentException("delayed reads require 512 warm records and >192 measured per lane");
+        if(chain && (partitions%2!=0 || rate==0 || delayedReads || trace || batchWaitUs!=0 || count>100000))
+            throw new IllegalArgumentException("chain requires pairs of lanes, paced load, <=100000 requests, no optional stalls or delays");
         elapsed=new long[count];queue=new long[count];service=new long[count];
         for(int i=0;i<partitions;i++)lanes[i]=new Lane();
         boolean async=mode<=0;
@@ -278,7 +289,7 @@ public final class CommonCommitPerf {
                         m,B,key.b,false,authority(false,revoked),epoch,null,null,5000)));
             }
             CommonCertifiedNodeNettyDispatcher shared=new CommonCertifiedNodeNettyDispatcher(replicas);
-            if(Boolean.getBoolean("strictPhases") && !async)
+            if(Boolean.getBoolean("strictPhases") && !async && !chain)
                 phases=new StrictPhases(members.keySet(),tcp,shared,count);
             DirectNettyReplicationServer server=resources.add(new DirectNettyReplicationServer(
                     "127.0.0.1",0,shared,phases==null?shared:phases));
@@ -295,6 +306,11 @@ public final class CommonCommitPerf {
             }
             CertifiedBusinessCommandRegistry registry=new CertifiedBusinessCommandRegistry(writers);
             registry.bindClientAckPolicy(async?DurableWalAckPolicy.LOCAL_DURABLE_ASYNC:DurableWalAckPolicy.STRICT_QUORUM);
+            if(chain){
+                new CommonDependencyPerf(this,registry,writers.keySet(),count,rate,warm,cap,async)
+                        .measure(writers,primaries,replicas);
+                return;
+            }
             CyclicBarrier ready=new CyclicBarrier(partitions,()->start=System.nanoTime());
             ExecutorService workers=Executors.newFixedThreadPool(partitions);
             List<Future<Result>> results=new ArrayList<>();
@@ -353,7 +369,25 @@ public final class CommonCommitPerf {
         long window=rate==0?0:count*1000000000L/rate;
         Lane current=lanes[lane];current.thread=Thread.currentThread();
         ready.await(120,TimeUnit.SECONDS);
+        long[] reads=delayedReads?new long[requests/128]:null;
+        int polls=0;
         while(done<requests){
+            if(delayedReads &&done>=(polls+1)*128){
+                long before=System.nanoTime();
+                // Never read the unreplicated suffix. The bounded async backlog
+                // is shorter than the 512-record lag used here.
+                long after=seq-512;
+                CertifiedBusinessCommandBoundary.CommittedWindow page=
+                        registry.readCertifiedCommittedWindow(id,after,16);
+                reads[polls++]=System.nanoTime()-before;
+                check(page.partition.equals(id) && page.epoch==1 && page.frames.size()==16
+                        && page.committedHead>=after+16 && page.committedHead<=seq);
+                for(int j=0;j<16;j++){
+                    CertifiedBusinessCommandBoundary.CommittedFrame frame=page.frames.get(j);
+                    check(frame.epoch==1 && frame.sequence==after+j+1 &&
+                            Arrays.equals(frame.bytes(),payload(id,after+j+1)));
+                }
+            }
             long now=System.nanoTime();
             int available=requests-done;
             int first=done*partitions+lane;
@@ -400,12 +434,18 @@ public final class CommonCommitPerf {
         result.end=System.nanoTime();
         check(writer.withCertifiedSnapshot((p,e,s)->s)==seq);
         result.synced=System.nanoTime();
+        if(delayedReads){
+            check(polls>0);
+            Arrays.sort(reads,0,polls);
+            System.out.printf(Locale.ROOT,"lag_reader=%s polls=%d lag=512 frames=16 p50_ms=%.3f p99_ms=%.3f max_ms=%.3f%n",
+                    id,polls,reads[(polls-1)/2]/1e6,reads[(polls*99-1)/100]/1e6,reads[polls-1]/1e6);
+        }
         return result;
     }
 
-    private long commit(CertifiedBusinessCommandRegistry registry,String id,boolean async,int size,long previous)throws Exception {
+    long commit(CertifiedBusinessCommandRegistry registry,String id,boolean async,int size,long previous)throws Exception {
         if(size==1)return registry.commitThenApplyCertified(id,(p,e,s)->payload(id,s),(bytes,r)->{
-            check(r.quorumDurable!=async && r.rpoRisk==async && r.sequence==previous+1);
+            check(id.equals(r.partition) && r.epoch==1 && r.quorumDurable!=async && r.rpoRisk==async && r.sequence==previous+1);
             check(Arrays.equals(bytes,payload(id,r.sequence)));
             return r.sequence;
         });
@@ -414,12 +454,14 @@ public final class CommonCommitPerf {
             for(int j=0;j<size;j++)frames.add(payload(id,s+j));
             return frames;
         };
-        if(async)return localBatch.submit(registry,id,size,previous,payloadBytes*size,staged,this);
+        if(async)return localBatch.submit(registry,id,size,previous,bytesFor(id)*size,staged,this);
         return registry.commitBatchThenApply(id,staged,(bytes,rs)->{
             check(rs.size()==size && bytes.size()==size);
             for(int j=0;j<size;j++){
                 long seq=previous+j+1;
-                check(rs.get(j).sequence==seq && Arrays.equals(bytes.get(j),payload(id,seq)));
+                DurableWalCommitAckGate.Confirmed r=rs.get(j);
+                check(id.equals(r.partition) && r.epoch==1 && "QUORUM_DURABLE".equals(r.durability)
+                        && r.sequence==seq && Arrays.equals(bytes.get(j),payload(id,seq)));
             }
             return rs.get(size-1).sequence;
         });
