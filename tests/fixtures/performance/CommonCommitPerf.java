@@ -83,6 +83,7 @@ public final class CommonCommitPerf {
 
     private final int count=Integer.getInteger("count",5000),warm=Integer.getInteger("warm",400);
     private final int rate=Integer.getInteger("rate",1000),partitions=Integer.getInteger("partitions",1);
+    private final int batchWaitUs=Integer.getInteger("batchWaitUs",0);
     private final int payloadBytes=Integer.getInteger("bytes",1024);
     private long[] elapsed,queue,service;
     // Diagnostic only. Sample our own long-running calls, never another JVM.
@@ -246,8 +247,9 @@ public final class CommonCommitPerf {
     private void measure(Path root,int mode)throws Exception{
         if(count<1 || count>1000000 || warm<0 || warm>100000 || rate<0 || rate>1000000 ||
                 partitions<1 || partitions>8 || count%partitions!=0 ||
+                batchWaitUs<0 || batchWaitUs>8000 || (batchWaitUs!=0 && rate==0) ||
                 payloadBytes<8 || payloadBytes>65536)
-            throw new IllegalArgumentException("invalid count, warm, partitions, bytes or rate");
+            throw new IllegalArgumentException("invalid count, warm, partitions, bytes, rate or batch wait");
         elapsed=new long[count];queue=new long[count];service=new long[count];
         for(int i=0;i<partitions;i++)lanes[i]=new Lane();
         boolean async=mode<=0;
@@ -328,11 +330,11 @@ public final class CommonCommitPerf {
                 Arrays.sort(elapsed);Arrays.sort(queue);Arrays.sort(service);
                 System.out.printf(Locale.ROOT,"%s cap=%d partitions=%d bytes=%d rate=%d commands=%d commits=%d commands/s=%.1f " +
                         "p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f max_ms=%.3f peak_due_per_lane=%d completed_in_window=%d " +
-                        "replica_drain_ms=%.3f synced_per_s=%.1f seq_per_lane=%d queue_p99_ms=%.3f service_p99_ms=%.3f service_max_ms=%.3f%n",
+                        "replica_drain_ms=%.3f synced_per_s=%.1f seq_per_lane=%d queue_p99_ms=%.3f service_p99_ms=%.3f service_max_ms=%.3f batch_wait_us=%d%n",
                         async?"async":"strict",cap,partitions,payloadBytes,rate,count,commits,1e9*count/(end-start),
                         elapsed[(count-1)/2]/1e6,elapsed[(count*95-1)/100]/1e6,elapsed[(count*99-1)/100]/1e6,
                         elapsed[count-1]/1e6,peak,inWindow,(synced-end)/1e6,1e9*count/(synced-start),seq,
-                        queue[(count*99-1)/100]/1e6,service[(count*99-1)/100]/1e6,service[count-1]/1e6);
+                        queue[(count*99-1)/100]/1e6,service[(count*99-1)/100]/1e6,service[count-1]/1e6,batchWaitUs);
             }finally{
                 if(trace)sampler.shutdownNow();
                 workers.shutdownNow();
@@ -357,12 +359,21 @@ public final class CommonCommitPerf {
             int first=done*partitions+lane;
             if(rate>0){
                 long due=first*1000000000L/rate;
+                // Independent paced trial only. Charge the full wait to each
+                // command from its original scheduled arrival. Never wait
+                // past a full batch; a partially filled last batch times out.
+                if(batchWaitUs>0 && cap>1){
+                    long deadline=due+1000L*batchWaitUs;
+                    if(requests-done>=cap)
+                        deadline=Math.min(deadline,(first+(cap-1)*partitions)*1000000000L/rate);
+                    due=deadline;
+                }
                 while(now-start<due){
                     java.util.concurrent.locks.LockSupport.parkNanos(due-(now-start));
                     if(Thread.interrupted())throw new InterruptedException();
                     now=System.nanoTime();
                 }
-                // Count only arrivals already due on this lane, never wait to fill a batch.
+                // Count only arrivals already due on this lane at the end of the wait.
                 long last=((now-start+1)*rate-1)/1000000000L;
                 available=(int)Math.min(requests-done,1+(last-first)/partitions);
                 result.peak=Math.max(result.peak,available);
