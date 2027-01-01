@@ -66,7 +66,7 @@ def require_docker_space(min_host_free_bytes=MIN_HOST_FREE_BYTES):
     available = blocks * block_size
     if available < MIN_DOCKER_FREE_BYTES:
         raise RuntimeError(f"Colima Docker storage has {available // 1024 ** 2} MiB available; "
-                           "need at least 2 GiB before starting a new Mac Demo deployment or fault")
+                           f"need at least {MIN_DOCKER_FREE_BYTES // 1024 ** 3} GiB for the selected Mac Demo operation")
 
 
 def restore_container_restart_policy(container):

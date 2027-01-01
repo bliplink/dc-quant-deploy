@@ -98,34 +98,34 @@ class StorageLifecycleTest(unittest.TestCase):
 
     def test_low_host_space_rejects_before_querying_the_guest(self):
         read = Mock()
-        with patch.object(FRESH['shutil'], 'disk_usage', return_value=SimpleNamespace(free=8 * GIB - 1)), \
+        with patch.object(FRESH['shutil'], 'disk_usage', return_value=SimpleNamespace(free=32 * GIB - 1)), \
                 patch.dict(SPACE.__globals__, read=read):
-            with self.assertRaisesRegex(RuntimeError, 'Mac storage'):
+            with self.assertRaisesRegex(RuntimeError, 'Mac storage.*at least 32 GiB'):
                 SPACE()
         read.assert_not_called()
 
     def test_both_minimums_accept_their_exact_boundary(self):
-        read = Mock(side_effect=['/var/lib/docker', f'{2 * GIB // 4096} 4096'])
-        with patch.object(FRESH['shutil'], 'disk_usage', return_value=SimpleNamespace(free=8 * GIB)), \
+        read = Mock(side_effect=['/var/lib/docker', f'{8 * GIB // 4096} 4096'])
+        with patch.object(FRESH['shutil'], 'disk_usage', return_value=SimpleNamespace(free=32 * GIB)), \
                 patch.dict(SPACE.__globals__, read=read):
             SPACE()
         self.assertEqual(2, read.call_count)
 
-    def test_guest_space_still_requires_two_gib(self):
-        read = Mock(side_effect=['/var/lib/docker', f'{2 * GIB // 4096 - 1} 4096'])
-        with patch.object(FRESH['shutil'], 'disk_usage', return_value=SimpleNamespace(free=10 * GIB)), \
+    def test_guest_space_requires_eight_gib(self):
+        read = Mock(side_effect=['/var/lib/docker', f'{8 * GIB // 4096 - 1} 4096'])
+        with patch.object(FRESH['shutil'], 'disk_usage', return_value=SimpleNamespace(free=32 * GIB)), \
                 patch.dict(SPACE.__globals__, read=read):
-            with self.assertRaisesRegex(RuntimeError, 'Colima Docker storage'):
+            with self.assertRaisesRegex(RuntimeError, 'Colima Docker storage.*at least 8 GiB'):
                 SPACE()
 
     def test_pressure_can_use_its_explicit_four_gib_reserve(self):
-        read = Mock(side_effect=['/var/lib/docker', f'{2 * GIB // 4096} 4096'])
+        read = Mock(side_effect=['/var/lib/docker', f'{8 * GIB // 4096} 4096'])
         with patch.object(FRESH['shutil'], 'disk_usage', return_value=SimpleNamespace(free=4 * GIB)), \
                 patch.dict(SPACE.__globals__, read=read):
             SPACE(min_host_free_bytes=4 * GIB)
 
     def test_unknown_guest_root_fails_closed(self):
-        with patch.object(FRESH['shutil'], 'disk_usage', return_value=SimpleNamespace(free=10 * GIB)), \
+        with patch.object(FRESH['shutil'], 'disk_usage', return_value=SimpleNamespace(free=32 * GIB)), \
                 patch.dict(SPACE.__globals__, read=Mock(return_value='')):
             with self.assertRaisesRegex(RuntimeError, 'Docker data directory'):
                 SPACE()
