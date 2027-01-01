@@ -57,6 +57,33 @@ def signed_trader(location, run, index, accounts, symbol=SYMBOL):
     return client
 
 
+def receipt_accounting(rows):
+    # A pre-admission refusal must have neither a fill nor an order in SQL.
+    busy = {r['client_order_id'] for r in rows if r.get('outcome') == 'ORDER_BUSY_RETRYABLE'}
+    return {
+        'pre_admission_busy': len(busy),
+        'busy_client_ids_with_fills': [r['client_order_id'] for r in rows
+                                       if r['client_order_id'] in busy and r.get('execution_id')],
+        'missing_final_client_ids': [r['client_order_id'] for r in rows
+                                     if r['client_order_id'] not in busy and not r.get('execution_id')],
+    }
+
+
+def projected_orders(location, run):
+    # The execution table has no order_id index. Aggregate this tenant once
+    # before joining, including orders with zero executions (e.g. cancel probes).
+    if not re.fullmatch(r'[A-Z0-9]{6}', location) or not re.fullmatch(r'[A-Za-z0-9]{1,32}', run):
+        raise ValueError('Unexpected execution benchmark scope')
+    return CANCEL['PRODUCT']['readonly_sql'](
+        'SELECT o.clord_id,o.ord_status,COALESCE(e.fills,0),COALESCE(e.qty,0),o.security_id,o.market_indicator '
+        'FROM dc_orders o LEFT JOIN ('
+        'SELECT location,order_id,COUNT(exec_id) fills,SUM(last_qty) qty FROM dc_orders_execorders '
+        f"WHERE location='{location}' GROUP BY location,order_id) e "
+        'ON e.location=o.location AND e.order_id=o.order_id '
+        f"WHERE o.location='{location}' AND o.clord_id LIKE 'T554EXEC-{run}-%' "
+        f"AND o.clord_id<>'T554EXEC-{run}-MAKER'")
+
+
 def summary_ms(records, field):
     values = sorted(row[field] for row in records if field in row)
     return {'samples': len(values), **{label: MEASURE['percentile'](values, fraction)
@@ -364,30 +391,27 @@ def main():
             report['responses'] = dict(Counter(row.get('outcome', 'NO_RESPONSE') for row in rows))
             for field in ['ack_ms', 'client_fill_ms', 'scheduled_fill_ms', 'dispatch_delay_ms']:
                 report[field] = summary_ms(rows, field)
-            report['missing_final_client_ids'] = [row['client_order_id'] for row in rows if 'execution_id' not in row]
-            expected = {row['client_order_id'] for row in rows}
+            report.update(receipt_accounting(rows))
+            expected = {row['client_order_id'] for row in rows if row.get('outcome') != 'ORDER_BUSY_RETRYABLE'}
             deadline = time.monotonic() + 30
             while True:
-                projected = CANCEL['PRODUCT']['readonly_sql'](
-                    'SELECT o.clord_id,o.ord_status,COUNT(e.exec_id),COALESCE(SUM(e.last_qty),0) '
-                    'FROM dc_orders o LEFT JOIN dc_orders_execorders e '
-                    'ON e.location=o.location AND e.order_id=o.order_id '
-                    f"WHERE o.location='{report['location']}' AND o.clord_id LIKE 'T554EXEC-{run}-%' "
-                    f"AND o.clord_id<>'T554EXEC-{run}-MAKER' GROUP BY o.clord_id,o.order_id,o.ord_status")
+                projected = projected_orders(report['location'], run)
                 consistent = (len(projected) == len(expected)
                               and {row[0] for row in projected} == expected
                               and all(row[1] == 'Filled' and int(row[2]) == 1
-                                      and Decimal(row[3]) == QUANTITY for row in projected))
+                                      and Decimal(row[3]) == QUANTITY and row[4:] == [SYMBOL, '4']
+                                      for row in projected))
                 if consistent or time.monotonic() >= deadline:
                     break
                 time.sleep(.5)
-            report['projection'] = {'consistent': consistent, 'rows': projected}
+            report['projection'] = {'consistent': consistent, 'rows': [row[:4] for row in projected]}
             financial_code, financial, checks = CAPACITY['reconcile_financial_cursor']()
             report.update(financial_cursor=financial, financial_cursor_checks=checks)
             report['passed'] = (report.get('measurement_complete') is True and report['control_stable']
                                 and len(rows) == report['planned_orders'] and report['scheduler_drops'] == 0
                                 and report['responses'] == {'ACKNOWLEDGED': len(rows)}
-                                and not report['missing_final_client_ids'] and not report['stream_errors']
+                                and not report['missing_final_client_ids'] and not report['busy_client_ids_with_fills']
+                                and not report['stream_errors']
                                 and not report.get('cleanup_errors') and consistent and financial_code == 0)
     except Exception as error:
         report['failure_type'] = type(error).__name__

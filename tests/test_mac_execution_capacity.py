@@ -1,6 +1,7 @@
 import ast
 from pathlib import Path
 import runpy
+import sqlite3
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -11,6 +12,40 @@ CAPACITY = runpy.run_path(str(Path(__file__).resolve().parents[1]
 
 
 class ExecutionCapacityTest(unittest.TestCase):
+    def test_busy_is_not_a_missing_fill_and_cannot_receive_an_execution(self):
+        rows = [{'client_order_id': 'busy', 'outcome': 'ORDER_BUSY_RETRYABLE'},
+                {'client_order_id': 'missing', 'outcome': 'ACKNOWLEDGED'},
+                {'client_order_id': 'unknown'},
+                {'client_order_id': 'filled', 'outcome': 'ACKNOWLEDGED', 'execution_id': 'e'}]
+        result = CAPACITY['receipt_accounting'](rows)
+        self.assertEqual(result, {'pre_admission_busy': 1, 'busy_client_ids_with_fills': [],
+                                  'missing_final_client_ids': ['missing', 'unknown']})
+        rows[0]['execution_id'] = 'unexpected'
+        self.assertEqual(CAPACITY['receipt_accounting'](rows)['busy_client_ids_with_fills'], ['busy'])
+
+    def test_projection_counts_fills_once_per_tenant_and_preserves_empty_orders(self):
+        database = sqlite3.connect(':memory:')
+        self.addCleanup(database.close)
+        database.executescript("""
+            CREATE TABLE dc_orders(location,order_id,clord_id,ord_status,security_id,market_indicator);
+            CREATE TABLE dc_orders_execorders(location,order_id,exec_id,last_qty);
+            INSERT INTO dc_orders VALUES
+                ('TEST01','a','T554EXEC-1234abcd-0','Filled','BTC004USDT','4'),
+                ('TEST01','b','T554EXEC-1234abcd-1','Cancelled','BTC004USDT','4'),
+                ('TEST01','m','T554EXEC-1234abcd-MAKER','Filled','BTC004USDT','4'),
+                ('TEST01','x','T554EXEC-1234abcd2-0','Filled','BTC004USDT','4'),
+                ('TEST02','a','T554EXEC-1234abcd-0','Filled','BTC004USDT','4');
+            INSERT INTO dc_orders_execorders VALUES
+                ('TEST01','a','x',0.001),('TEST01','a','y',0.002),('TEST02','a','z',100);
+        """)
+        with patch.dict(CAPACITY['CANCEL']['PRODUCT'], readonly_sql=lambda query: sorted(database.execute(query))):
+            self.assertEqual(CAPACITY['projected_orders']('TEST01', '1234abcd'), [
+                ('T554EXEC-1234abcd-0', 'Filled', 2, 0.003, 'BTC004USDT', '4'),
+                ('T554EXEC-1234abcd-1', 'Cancelled', 0, 0, 'BTC004USDT', '4')])
+            for location, run in [('TEST0%', '1234abcd'), ('TEST01', '1234_bcd')]:
+                with self.assertRaises(ValueError):
+                    CAPACITY['projected_orders'](location, run)
+
     def test_ambiguous_cancel_is_rechecked_before_retry(self):
         from types import SimpleNamespace
         cancel = CAPACITY['cancel_remaining_benchmark_orders']

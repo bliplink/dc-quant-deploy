@@ -195,12 +195,7 @@ def projected_stream(stream):
             if row.get('outcome') == 'ORDER_BUSY_RETRYABLE'}
     expected = {row['client_order_id'] for row in stream['measurement']['orders']} - busy
     run = stream['run']
-    rows = CANCEL['PRODUCT']['readonly_sql'](
-        'SELECT o.clord_id,o.ord_status,COUNT(e.exec_id),COALESCE(SUM(e.last_qty),0),o.security_id,o.market_indicator '
-        'FROM dc_orders o LEFT JOIN dc_orders_execorders e '
-        'ON e.location=o.location AND e.order_id=o.order_id '
-        f"WHERE o.location='{stream['location']}' AND o.clord_id LIKE 'T554EXEC-{run}-%' "
-        f"AND o.clord_id<>'T554EXEC-{run}-MAKER' GROUP BY o.clord_id,o.order_id,o.ord_status,o.security_id,o.market_indicator")
+    rows = EXEC['projected_orders'](stream['location'], run)
     probe = stream.get('cancel_probe_client_id')
     probe_rows = [row for row in rows if probe and row[0] == probe]
     probe_pass = not probe or (len(probe_rows) == 1 and probe_rows[0][1] == 'Cancelled'
