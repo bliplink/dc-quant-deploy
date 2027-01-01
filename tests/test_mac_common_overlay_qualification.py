@@ -17,6 +17,46 @@ SCRIPTS = [(Path(__file__).resolve().parents[1] / ('scripts/' + name), message)
 
 
 class OverlayQualificationTest(unittest.TestCase):
+    def test_prior_witness_evidence_after_voter_application_overlay(self):
+        verify = runpy.run_path(str(SCRIPTS[1][0]))['installed_witness_images']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = root / 'qualification/state.json'
+            state.parent.mkdir()
+            state.write_text('{}')
+            evidence = root / 'qualified-common-witnesses-prior/evidence.json'
+            evidence.parent.mkdir()
+            digest, revision = 'd' * 64, 'b' * 40
+            release = dict(common_sha256=digest, common_revision=revision,
+                           common_fault_result='/prior/drill', common_qualification_candidate=str(root))
+            rows, containers = [], {}
+            for i, service in enumerate(('order', 'trade')):
+                identity = str(i) * 64
+                rows.append(dict(stage='same-storage-qualified-witness-started', service=service,
+                                 original_id='old-' + service, replacement_id=identity))
+                old = dict(Id='old-' + service, Name='/' + root.name + '-' + service + '-witness', Image=service)
+                (evidence.parent / (service + '-original-private.json')).write_text(json.dumps(old))
+                labels = {'dc.demo.common.upgrade.base': service, 'dc.common.jar.sha256': digest,
+                          'dc.common.revision': revision,
+                          'dc.common.qualification.sha256': hashlib.sha256(state.read_bytes()).hexdigest()}
+                containers[identity] = dict(Id=identity, Image='image-' + service, Config=dict(Labels=labels))
+            record = dict(status='WITNESSES_UPDATED_VOTERS_NOT_UPDATED_BUSINESS_ACCEPTANCE_REQUIRED',
+                          qualification=str(state), participants=rows, common_sha256=digest)
+            evidence.write_text(json.dumps(record))
+            qualified = Mock(return_value=release)
+            with patch.dict(verify.__globals__, inspect=containers.__getitem__), \
+                    patch.object(runpy, 'run_path', return_value={'require_complete_qualification': qualified}):
+                self.assertEqual(verify(root, release, evidence)['trade'], ('1' * 64, 'image-trade'))
+                qualified.assert_called_once_with(root, Path('/prior/drill'))
+                for key in list(labels):
+                    with patch.dict(labels, {key: 'different'}), self.assertRaises(ValueError):
+                        verify(root, release, evidence)
+                for change in (dict(status='NO_GO'), dict(participants=rows[:1]), dict(common_sha256='other'),
+                               dict(qualification='/other/state.json'), dict(participants=rows[::-1][:1] * 2)):
+                    evidence.write_text(json.dumps({**record, **change}))
+                    with self.assertRaises(ValueError):
+                        verify(root, release, evidence)
+
     def test_docker_reordering_preserves_complete_mount_and_environment_checks(self):
         verify = runpy.run_path(str(SCRIPTS[1][0]))['require_same_storage_and_process']
         original = dict(Id='old', HostConfig=dict(Binds=['a:/a:ro', 'b:/b:ro'],

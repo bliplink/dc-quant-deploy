@@ -358,6 +358,29 @@ def async_pipeline_frame_ends(raw, expected_frames=65):
         raise ValueError("Async pipeline exceeded its original 64-command suffix")
     return ends
 
+UNEQUAL_RETIRED = "T554_UNEQUAL_RAW_TAILS_RETAINED_WITHOUT_MAINTENANCE_RESCAN_PASS"
+
+
+def verify_unequal_retired_tails(directory, log):
+    """P003 has one uncommitted record on A. Its physical bytes must survive
+    and neither durable index may advance beyond the common first frame."""
+    if len(re.findall(r"^[.]*" + UNEQUAL_RETIRED + "$", log, re.M)) != 1:
+        raise ValueError("Missing independent unequal-tail maintenance evidence")
+    first = None
+    for side, node, count in (("a", "DemoSvrA", 2), ("b", "DemoSvrB", 1)):
+        epoch = directory / ("data-" + side) / "DemoSvr" / node / "P003/epoch-2"
+        raw = (epoch / "business.wal").read_bytes()
+        ends = async_pipeline_frame_ends(raw, count)
+        if first is None:
+            first = raw[:ends[1]]
+        if raw[:ends[1]] != first:
+            raise ValueError("Retired replicas do not share the original committed prefix")
+        records = cumulative_record_metadata((epoch / "commit-index/commits.wal").read_bytes(),
+                                               2, "P003", {"DemoSvrA", "DemoSvrB"})
+        if records != [(1, hashlib.sha256(first).hexdigest())]:
+            raise ValueError("Retired unequal tail changed the original certified boundary")
+
+
 def verify_async_pipeline_prefixes(directory):
     """Post-drill byte/model audit only; original Java validates RSA and grants."""
     originals = []
@@ -644,6 +667,7 @@ def main():
             or not log.find(THIRD) < log.find(REPEATED) < log.find("OK (1 test)")
             or both[0].start() >= log.find(THIRD)):
         raise ValueError("Common physical test is incomplete or unsuccessful")
+    unequal_retained = False
     poison_source = result / "source/src/test/java/com/app/common/replication/CommonCertifiedLivePoisonRecoveryTest.java"
     poison_evidence = {}
     wal_reclaim = None
@@ -813,6 +837,9 @@ def main():
                     for proof in ("original-tail-home-ack", "cold-home-business-proof"):
                         if not (directory / f"{side}-{proof}").is_file():
                             raise ValueError("Missing physical voter evidence for replica-ahead recovery")
+            if scenario == "cold-strict-tails" and UNEQUAL_RETIRED in poison_source.read_text():
+                verify_unequal_retired_tails(directory, log)
+                unequal_retained = True
             if scenario == "cold-strict-batch-tails":
                 verify_cold_batch_prefixes(directory)
             if scenario == "graceful-shutdown":
@@ -923,6 +950,7 @@ def main():
                 and '"a-local-history-read-before-peer"' in poison_source.read_text(),
             "normal_dual_async_recovery_head": "backup_certified_committed",
             "automatic_wal_rotation_and_raw_reclaim": wal_reclaim,
+            "unequal_raw_tail_preserved_outside_commit_indexes": unequal_retained,
             "live_poison_recovery_evidence": poison_evidence,
             "full_recovery_physical_evidence": recovery_evidence,
             "read_only_rejoin_physical_evidence": overlap_evidence,

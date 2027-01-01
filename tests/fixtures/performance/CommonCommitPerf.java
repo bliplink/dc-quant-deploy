@@ -93,7 +93,128 @@ public final class CommonCommitPerf {
     }
     private final Lane[] lanes=new Lane[partitions>0 && partitions<=8?partitions:0];
     private final Map<String,Integer> stalls=new TreeMap<>();
+    // Optional strict-mode timings in a single JVM. Each lane has one
+    // in-flight transaction. No clock crossing or timestamp on the wire.
+    private static final class StrictPhases implements ReplicationTransport,ReplicationControlHandler {
+        private static final String[] names={"primary_prepare","request","replica","response","primary_finish"};
+        private static final class Span {
+            volatile long start,sent,arrived,replied,received;
+            long startCpu,prepareCpu;
+            volatile long replicaCpu;
+            volatile Thread handler;
+        }
+        private final Map<String,Span> spans=new HashMap<>();
+        private final ReplicationTransport tcp;
+        private final ReplicationControlHandler server;
+        private final java.lang.management.ThreadMXBean cpu=java.lang.management.ManagementFactory.getThreadMXBean();
+        private final long[][] samples;
+        private final long[][] cpuSamples;
+        private final AtomicInteger cursor=new AtomicInteger();
+        StrictPhases(Set<String> ids,ReplicationTransport tcp,ReplicationControlHandler server,int max){
+            for(String id:ids)spans.put(id,new Span());
+            check(cpu.isCurrentThreadCpuTimeSupported() && cpu.isThreadCpuTimeEnabled());
+            cpuSamples=new long[2][max];
+            this.tcp=tcp;this.server=server;samples=new long[names.length][max];
+        }
+        public CompletableFuture<ReplicationAck> replicate(ReplicationEndpoint endpoint,ReplicationBatch batch){
+            return tcp.replicate(endpoint,batch);
+        }
+        public CompletableFuture<ReplicationControlResponse> control(ReplicationEndpoint endpoint,
+                ReplicationControlRequest request){
+            Span span=spans.get(request.getPartitionId());
+            check(DurableWalCumulativeCommitProtocol.OPERATION.equals(request.getOperation()));
+            if(span.start==0)return tcp.control(endpoint,request);
+            check(span.sent==0);
+            span.prepareCpu=cpu.getCurrentThreadCpuTime()-span.startCpu;
+            span.sent=System.nanoTime();
+            return tcp.control(endpoint,request).thenApply(response->{
+                span.received=System.nanoTime();
+                return response;
+            });
+        }
+        public ReplicationControlResponse handle(ReplicationControlRequest request){
+            Span span=spans.get(request.getPartitionId());
+            if(span.start==0)return server.handle(request);
+            check(span.arrived==0);
+            span.handler=Thread.currentThread();
+            span.arrived=System.nanoTime();
+            long beforeCpu=cpu.getCurrentThreadCpuTime();
+            ReplicationControlResponse response=server.handle(request);
+            span.replicaCpu=cpu.getCurrentThreadCpuTime()-beforeCpu;
+            span.replied=System.nanoTime();
+            return response;
+        }
+        public void close(){ /* resources owns the underlying transport */ }
+        void start(String id,long start){
+            Span span=spans.get(id);
+            span.sent=span.arrived=span.replied=span.received=0;
+            span.startCpu=cpu.getCurrentThreadCpuTime();
+            span.start=start;
+        }
+        void end(String id,long finish){
+            Span span=spans.get(id);
+            long[] marks={span.start,span.sent,span.arrived,span.replied,span.received,finish};
+            int i=cursor.getAndIncrement();
+            cpuSamples[0][i]=span.prepareCpu;
+            cpuSamples[1][i]=span.replicaCpu;
+            for(int k=0;k<names.length;k++){
+                check(marks[k+1]!=0 && marks[k+1]>=marks[k]);
+                samples[k][i]=marks[k+1]-marks[k];
+            }
+            span.start=0;
+        }
+        // Sample the actual Netty handler while this request is in service.
+        // Never charge time spent waiting for the reply to a particular syscall.
+        void sampleReplica(Map<String,Integer> stalls){
+            for(Span span:spans.values()){
+                long before=span.arrived;
+                if(before==0 || span.start==0 || span.replied!=0 || System.nanoTime()-before<5000000L)continue;
+                StackTraceElement[] frames=span.handler.getStackTrace();
+                if(before!=span.arrived || span.replied!=0 || span.start==0 || frames.length==0)continue;
+                String caller="other";
+                for(StackTraceElement f:frames)if(f.getClassName().startsWith("com.app.common.replication.")){
+                    caller=f.getClassName().substring(f.getClassName().lastIndexOf('.')+1)+"."+f.getMethodName();
+                    break;
+                }
+                stalls.merge("strict-replica "+frames[0].getClassName()+"."+frames[0].getMethodName()+" / "+caller,1,Integer::sum);
+            }
+        }
+        void report(int commits){
+            check(cursor.get()==commits);
+            // Only these spans begin and end on the same request thread.
+            // Wall time minus CPU includes scheduling and locks as well as I/O.
+            for(int k=0;k<cpuSamples.length;k++){
+                long[] values=cpuSamples[k];
+                long total=0,wall=0;
+                for(int i=0;i<commits;i++){
+                    check(values[i]>=0);
+                    total+=values[i];wall+=samples[2*k][i];
+                }
+                Arrays.sort(values,0,commits);
+                System.out.printf(Locale.ROOT,"cpu_phase=%s thread_cpu_pct=%.2f cpu_p50_ms=%.3f cpu_p99_ms=%.3f%n",
+                        names[2*k],100.0*total/wall,values[(commits-1)/2]/1e6,values[(commits*99-1)/100]/1e6);
+            }
+            int[] dominant=new int[names.length];
+            for(int i=0;i<commits;i++){
+                long total=0;int slow=0;
+                for(int k=0;k<names.length;k++){
+                    total+=samples[k][i];
+                    if(samples[k][i]>samples[slow][i])slow=k;
+                }
+                if(total>20000000L)dominant[slow]++;
+            }
+            for(int k=0;k<names.length;k++){
+                long[] values=samples[k];
+                Arrays.sort(values,0,commits);
+                System.out.printf(Locale.ROOT,"phase=%s commits=%d p50_ms=%.3f p99_ms=%.3f max_ms=%.3f dominant_over_20ms=%d%n",
+                        names[k],commits,values[(commits-1)/2]/1e6,values[(commits*99-1)/100]/1e6,
+                        values[commits-1]/1e6,dominant[k]);
+            }
+        }
+    }
+    private StrictPhases phases;
     private void sample(){
+        if(phases!=null)phases.sampleReplica(stalls);
         for(Lane lane:lanes){
             long before=lane.began;
             if(before==0 || System.nanoTime()-before<5000000L)continue;
@@ -155,8 +276,10 @@ public final class CommonCommitPerf {
                         m,B,key.b,false,authority(false,revoked),epoch,null,null,5000)));
             }
             CommonCertifiedNodeNettyDispatcher shared=new CommonCertifiedNodeNettyDispatcher(replicas);
+            if(Boolean.getBoolean("strictPhases") && !async)
+                phases=new StrictPhases(members.keySet(),tcp,shared,count);
             DirectNettyReplicationServer server=resources.add(new DirectNettyReplicationServer(
-                    "127.0.0.1",0,shared,shared));
+                    "127.0.0.1",0,shared,phases==null?shared:phases));
             server.start();
             Map<String,ReplicationEndpoint> peers=Collections.singletonMap(B,
                     new ReplicationEndpoint(B,"127.0.0.1",server.getBoundPort()));
@@ -164,7 +287,7 @@ public final class CommonCommitPerf {
             Map<String,CertifiedBusinessCommandBoundary> writers=new LinkedHashMap<>();
             for(DurableWalCommitQuorum.Membership m:members.values()){
                 CommonCertifiedPartitionRuntime primary=resources.add(new CommonCertifiedPartitionRuntime(root,
-                        m,A,key.a,true,authority(true,revoked),epoch,tcp,peers,5000));
+                        m,A,key.a,true,authority(true,revoked),epoch,phases==null?tcp:phases,peers,5000));
                 primaries.put(m.partition,primary);
                 writers.put(m.partition,primary.requireCertifiedPrimaryWriter());
             }
@@ -201,6 +324,7 @@ public final class CommonCommitPerf {
                     if(!sampler.awaitTermination(10,TimeUnit.SECONDS))throw new IOException("sampler did not stop");
                     stalls.forEach((k,v)->System.out.println("slow_call_samples="+v+" "+k));
                 }
+                if(phases!=null)phases.report(commits);
                 Arrays.sort(elapsed);Arrays.sort(queue);Arrays.sort(service);
                 System.out.printf(Locale.ROOT,"%s cap=%d partitions=%d bytes=%d rate=%d commands=%d commits=%d commands/s=%.1f " +
                         "p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f max_ms=%.3f peak_due_per_lane=%d completed_in_window=%d " +
@@ -245,10 +369,12 @@ public final class CommonCommitPerf {
             }
             int size=Math.min(cap,available);
             check(size>=1);
+            if(phases!=null)phases.start(id,now);
             if(trace)current.began=now;
             seq=commit(registry,id,async,size,seq);
             long finish=System.nanoTime();
             if(trace)current.began=0;
+            if(phases!=null)phases.end(id,finish);
             for(int j=0;j<size;j++){
                 int index=first+j*partitions;
                 long due=rate==0?now:start+index*1000000000L/rate;

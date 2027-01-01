@@ -17,6 +17,9 @@ scratch="$(cd "$scratch" && pwd -P)"
 mkdir "$scratch/classes"
 src="$root/tests/fixtures/performance"
 sources=("$src"/Common{Commit,WalReopen,Force}Perf.java)
+if [[ "${1:-}" == maintenance ]]; then
+    sources+=("$src/CommonMaintenancePerf.java")
+fi
 for mode in "$@"; do
     if [[ "$mode" =~ ^-[2-8]$ ]]; then
         sources+=("$src/CommonLocalBatchPerf.java")
@@ -27,6 +30,11 @@ javac -proc:none -cp "$jar:$deps" -d "$scratch/classes" "${sources[@]}"
 opts=(-Xms256m -Xmx384m -Dio.netty.eventLoopThreads=2)
 mounts=()
 case "${1:-}" in
+    maintenance)
+        [[ $# == 1 && -n "${BENCH_IMAGE:-}" ]] || { echo "Use maintenance alone with BENCH_IMAGE" >&2; exit 2; }
+        main=com.app.common.replication.CommonMaintenancePerf
+        java -cp "$scratch/classes:$jar:$deps" "$main" "${MAINTENANCE_EVIDENCE:?use independent cold-strict-tails}" "$scratch/p003"
+        shift ;;
     reopen|force)
         [[ $# == 1 ]] || { echo "Pass just reopen or force" >&2; exit 2; }
         main=com.app.common.replication.CommonWalReopenPerf
@@ -38,7 +46,7 @@ case "${1:-}" in
     *)
         keys="$(cd "${MAC_DEMO_TEST_RSA_KEYS:?use independent Demo test keys only}" && pwd -P)"
         [[ $# -gt 0 ]] || set -- 1 8 0
-        opts+=("-DtraceStalls=${TRACE_STALLS:-false}" "-Dpartitions=${PARTITIONS:-1}" "-Dbytes=${BYTES:-1024}" "-Drate=${RATE:-1000}"
+        opts+=("-DstrictPhases=${STRICT_PHASES:-false}" "-DtraceStalls=${TRACE_STALLS:-false}" "-Dpartitions=${PARTITIONS:-1}" "-Dbytes=${BYTES:-1024}" "-Drate=${RATE:-1000}"
                "-Dcount=${COUNT:-5000}" "-Dwarm=${WARM:-400}")
         main=com.app.common.replication.CommonCommitPerf
         if [[ -n "${BENCH_IMAGE:-}" ]]; then

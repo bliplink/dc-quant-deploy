@@ -267,7 +267,8 @@ class PhysicalEvidenceSealTest(unittest.TestCase):
             second.write_bytes(saved);successive.write_text(successive.read_text().replace('currentEpoch=6','currentEpoch=4'))
             with self.assertRaises(ValueError):SEAL['verify_successive_wal_reclaim'](root)
 
-    def test_async_pipeline_checks_original_65_frames_and_both_cumulative_copies(self):
+    @staticmethod
+    def pipeline_records(partition, heads):
         # Synthetic format audit only. Dummy signatures do not authorize any
         # commit, customer ACK or real P0 result.
         def utf(value):
@@ -278,20 +279,48 @@ class PhysicalEvidenceSealTest(unittest.TestCase):
             payload = bytes((5, 3, 5)) if seq == 1 else bytes((99, 98, 97))
             frames.append(struct.pack('>IqqII', 0x43425731, 2, seq, len(payload),
                                       zlib.crc32(struct.pack('>qq', 2, seq) + payload)) + payload)
-        wal = b''.join(frames)
         previous, prior_hash = 0, 'GENESIS'
         stream = struct.pack('>II', 0x4f544353, 2)
-        for seq in (1, 65):
+        for seq in heads:
             prefix = hashlib.sha256(b''.join(frames[:seq])).hexdigest()
             votes = []
             for node in ('DemoSvrA', 'DemoSvrB'):
-                votes.append(struct.pack('>I', 2) + utf(node) + utf('P000') + struct.pack('>qq', 2, seq)
+                votes.append(struct.pack('>I', 2) + utf(node) + utf(partition) + struct.pack('>qq', 2, seq)
                              + utf(prefix) + utf('a' * 64) + struct.pack('>I', 256) + bytes(256))
             body = (struct.pack('>II', 0x4f544357, 2) + utf('a' * 64) + struct.pack('>qqq', 2, seq, previous)
                     + utf(prefix) + utf(prior_hash) + struct.pack('>I', 2)
                     + b''.join(struct.pack('>I', len(vote)) + vote for vote in votes))
             stream += struct.pack('>II', len(body), zlib.crc32(body)) + body
             previous, prior_hash = seq, hashlib.sha256(body).hexdigest()
+        return frames, stream
+
+    def test_unequal_raw_tail_must_survive_outside_both_indexes(self):
+        verify = SEAL['verify_unequal_retired_tails']
+        marker = SEAL['UNEQUAL_RETIRED']
+        frames, stream = self.pipeline_records('P003', (1,))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for side, node, count in [('a', 'DemoSvrA', 2), ('b', 'DemoSvrB', 1)]:
+                epoch = root / ('data-' + side) / 'DemoSvr' / node / 'P003/epoch-2'
+                (epoch / 'commit-index').mkdir(parents=True)
+                (epoch / 'business.wal').write_bytes(b''.join(frames[:count]))
+                (epoch / 'commit-index/commits.wal').write_bytes(stream)
+            verify(root, marker)
+            for wrong in ('', marker + '\n' + marker, 'not verified ' + marker):
+                with self.assertRaises(ValueError):
+                    verify(root, wrong)
+            a = root / 'data-a/DemoSvr/DemoSvrA/P003/epoch-2'
+            (a / 'business.wal').write_bytes(frames[0])
+            with self.assertRaises(ValueError):
+                verify(root, marker)
+            (a / 'business.wal').write_bytes(b''.join(frames[:2]))
+            (a / 'commit-index/commits.wal').write_bytes(self.pipeline_records('P003', (1, 2))[1])
+            with self.assertRaises(ValueError):
+                verify(root, marker)
+
+    def test_async_pipeline_checks_original_65_frames_and_both_cumulative_copies(self):
+        frames, stream = self.pipeline_records('P000', (1, 65))
+        wal = b''.join(frames)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             paths = []

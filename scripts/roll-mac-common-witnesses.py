@@ -78,12 +78,55 @@ def require_same_storage_and_process(old, new, path, digest):
         raise RuntimeError('Qualified witness changed original storage, invocation or bytes')
 
 
+def installed_witness_images(root, release, evidence):
+    """A reviewed application overlay may have changed the voters after the
+    last Common rollout. Bind the running signers to that exact rollout."""
+    path = evidence.resolve(strict=True)
+    if (path.name != 'evidence.json' or path.parent.parent != root
+            or not path.parent.name.startswith('qualified-common-witnesses-')):
+        raise ValueError('Expected original witness evidence for this generation')
+    record = json.loads(path.read_text())
+    candidate = Path(release['common_qualification_candidate']).resolve(strict=True)
+    state = candidate / 'qualification/state.json'
+    qualified = runpy.run_path(str(HERE / 'qualify-mac-common-candidate.py'))[
+        'require_complete_qualification'](candidate, Path(release['common_fault_result']))
+    rows = record['participants']
+    if (record['status'] != 'WITNESSES_UPDATED_VOTERS_NOT_UPDATED_BUSINESS_ACCEPTANCE_REQUIRED'
+            or record['qualification'] != str(state)
+            or record['common_sha256'] != release['common_sha256']
+            or qualified['common_sha256'] != release['common_sha256']
+            or qualified['common_revision'] != release['common_revision']
+            or len(rows) != 2 or {r['service'] for r in rows} != {'order', 'trade'}):
+        raise ValueError('Previous witnesses differ from the active qualified release')
+    result = {}
+    for row in rows:
+        kind = row['service']
+        if (row['stage'] != 'same-storage-qualified-witness-started'
+                or not re.fullmatch(r'[0-9a-f]{64}', row['replacement_id'])):
+            raise ValueError('Previous witness replacement was not verified')
+        signer = inspect(row['replacement_id'])
+        labels = signer['Config']['Labels']
+        original = json.loads((path.parent / (kind + '-original-private.json')).read_text())
+        if (signer['Id'] != row['replacement_id'] or original['Id'] != row['original_id']
+                or original['Name'] != '/' + root.name + '-' + kind + '-witness'
+                or labels['dc.demo.common.upgrade.base'] != original['Image']
+                or labels['dc.common.jar.sha256'] != qualified['common_sha256']
+                or labels['dc.common.revision'] != qualified['common_revision']
+                or labels['dc.common.qualification.sha256'] != hashlib.sha256(state.read_bytes()).hexdigest()):
+            raise ValueError('Installed signer differs from its original rollout evidence')
+        result[kind] = (signer['Id'], signer['Image'])
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('generation', type=Path)
     parser.add_argument('candidate', type=Path)
     parser.add_argument('images', type=Path)
-    parser.add_argument('--previous-images', type=Path,
+    prior_source = parser.add_mutually_exclusive_group()
+    prior_source.add_argument('--installed-witnesses', type=Path,
+                              help='Completed witness rollout for the active release before voter application overlays')
+    prior_source.add_argument('--previous-images', type=Path,
                         help='Fully qualified Common-only overlay inventory currently in use')
     parser.add_argument('--resume', type=Path,
                         help='Observe an existing replacement and continue the untouched witness')
@@ -137,6 +180,7 @@ def main():
             json.dump(record, file, indent=2)
     else:
         fresh['require_witness_runtime_storage'](root, previous_sha)
+    installed = installed_witness_images(root, release, args.installed_witnesses) if args.installed_witnesses else {}
     expected_witnesses = {kind: digest if record and any(
         row['service'] == kind and row.get('replacement_id') for row in record['participants'])
         else previous_sha for kind in fresh['SERVICES']}
@@ -164,6 +208,10 @@ def main():
         image = images['images'][kind]['image']
         base = images['images'][kind]['base']
         expected_old = previous['images'][kind]['image'] if previous else base
+        if installed:
+            expected_id, expected_old = installed[kind]
+            if old['Id'] != expected_id:
+                raise ValueError('Running witness differs from the completed replacement')
         if not re.fullmatch(r'sha256:[a-f0-9]{64}', image) or old['Image'] != expected_old:
             raise ValueError('Witness image no longer matches the original service base')
         new_image = json.loads(read('docker', 'image', 'inspect', image))[0]
