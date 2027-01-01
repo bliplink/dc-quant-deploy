@@ -451,7 +451,14 @@
     "thist.json": "c51cfe2c3b0fc89c81fc1aa4f6de6bfda43659f85e8742042fa1b7ac49aab7e7",
     "post-health.log": "29b553fefcf18e4cdbf272d6f9fb5f40ddae1ba167a008805575e026f294da63",
     "later.jsonl": "5de4b4a1adf46e7cb37cac176209306122dcdd354a3787f07d8b4fe3a826d6e1",
-    "recheck-runtime.log": "f7ccbb5f1fad273e4efc42cd8a8f1487c564aca20481b26953e83b9ff80f82a4"
+    "recheck-runtime.log": "f7ccbb5f1fad273e4efc42cd8a8f1487c564aca20481b26953e83b9ff80f82a4",
+    "timeline-A.json": "0da4553ef045bfa0e5e13c26006e4538ae2f28f05ddf123a970b58cdb935480a",
+    "timeline-B.json": "0da4553ef045bfa0e5e13c26006e4538ae2f28f05ddf123a970b58cdb935480a",
+    "trade-before.log": "b0db1bee862f7b413bd8f9d599448c890cccd0bcba512864cc54cacb4d5e416c",
+    "trade-after.log": "5b29abf67e2e5587f587114d8540347fe467f117dc38f7b9876b2a4dfec9fb17",
+    "trade-package.log": "2c76bd7e97ecfd24c0263925d86a9e664555591d7b87ce73d64eb4f785926667",
+    "check-old.log": "593c1e06d1a9d3ffd28b6364925996be75d4fd3befb0c882b37f070c270afc1f",
+    "check-new.log": "9d31a3757915930bc01ade1874ec875ce235c858f395840f804e6c4190c52968"
   },
   "trade_partition_041": {
     "epoch": 2,
@@ -475,5 +482,217 @@
     "projection_cursors": "PASS",
     "robot_live_check": "NO_GO",
     "robot_reason": "STALE_MARKET_DATA"
+  },
+  "wal_timing": {
+    "sample_order": [
+      "p50",
+      "p95",
+      "p99",
+      "max"
+    ],
+    "unit": "ms except record counts",
+    "both_copies_match": true,
+    "by_offered_rate": {
+      "50": {
+        "other_match_records": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "other_settlement_records": [
+          1,
+          2,
+          2,
+          2
+        ],
+        "risk_record_to_match": [
+          21,
+          46,
+          63,
+          100
+        ],
+        "intervening_order_records": [
+          3,
+          6,
+          6,
+          6
+        ],
+        "match_to_trade": [
+          8,
+          16,
+          24,
+          96
+        ],
+        "trade_to_marker": [
+          7,
+          14,
+          23,
+          54
+        ],
+        "match_to_marker": [
+          15,
+          29,
+          44,
+          136
+        ]
+      },
+      "100": {
+        "other_match_records": [
+          13,
+          13,
+          13,
+          13
+        ],
+        "other_settlement_records": [
+          14,
+          14,
+          14,
+          15
+        ],
+        "risk_record_to_match": [
+          244,
+          333,
+          394,
+          433
+        ],
+        "intervening_order_records": [
+          53,
+          53,
+          54,
+          54
+        ],
+        "match_to_trade": [
+          7,
+          17,
+          28,
+          116
+        ],
+        "trade_to_marker": [
+          8,
+          13,
+          21,
+          66
+        ],
+        "match_to_marker": [
+          16,
+          28,
+          43,
+          149
+        ]
+      },
+      "30": {
+        "other_match_records": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "other_settlement_records": [
+          0,
+          0,
+          1,
+          2
+        ],
+        "risk_record_to_match": [
+          4,
+          8,
+          32,
+          119
+        ],
+        "intervening_order_records": [
+          0,
+          0,
+          3,
+          6
+        ],
+        "match_to_trade": [
+          6,
+          11,
+          18,
+          43
+        ],
+        "trade_to_marker": [
+          6,
+          12,
+          19,
+          177
+        ],
+        "match_to_marker": [
+          12,
+          23,
+          35,
+          186
+        ]
+      },
+      "40": {
+        "other_match_records": [
+          0,
+          1,
+          1,
+          1
+        ],
+        "other_settlement_records": [
+          0,
+          2,
+          3,
+          8
+        ],
+        "risk_record_to_match": [
+          5,
+          43,
+          68,
+          154
+        ],
+        "intervening_order_records": [
+          0,
+          5,
+          7,
+          11
+        ],
+        "match_to_trade": [
+          7,
+          83,
+          630,
+          902
+        ],
+        "trade_to_marker": [
+          7,
+          30,
+          199,
+          584
+        ],
+        "match_to_marker": [
+          14,
+          114,
+          772,
+          1244
+        ]
+      }
+    }
+  },
+  "trade_validation_experiment": {
+    "baseline": "55b05ab4e719d265c764642b79ed618d1173931d",
+    "candidate": "adfe73118f61dbb0d315d5384f44d49bff0f55ec",
+    "deployed": false,
+    "trade_tests_passed": 304,
+    "records_validated_per_version": 20141,
+    "pair_records": 10056,
+    "columns_ns": [
+      "p50",
+      "p95",
+      "p99"
+    ],
+    "old": [
+      61291,
+      175458,
+      340500
+    ],
+    "new": [
+      21583,
+      97083,
+      192292
+    ],
+    "both_execution_fingerprint_aggregates_sha256": "7448250d446104b3d50e76b062b7ce140623337767a01938b00911c7f3ca4b3e"
   }
 }
