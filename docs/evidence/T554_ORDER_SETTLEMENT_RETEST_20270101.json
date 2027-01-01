@@ -1,0 +1,479 @@
+{
+  "date": "2027-01-01",
+  "environment": "Mac Colima Demo",
+  "status": "NO_GO_CAPACITY",
+  "order_revision": "78c7a7d1049cc65846f8dde81ef22fe2703c65d7",
+  "common_sha256": "ce5d394afe6cd3ea0a257635edf11ce9b2340af7e24fa6384165da2bae13d8ae",
+  "order_image_id": "sha256:59d6f09a2d6f251ba9ee7789c2e2b842f69d235852608302b98a027eabbcbf40",
+  "policy": "STRICT_QUORUM",
+  "seconds_per_window": 60,
+  "unit": "one unique final taker execution",
+  "stage_columns": [
+    "samples",
+    "p50_ms",
+    "p95_ms",
+    "p99_ms"
+  ],
+  "windows": [
+    {
+      "planned_orders": 3000,
+      "sent_orders": 3000,
+      "scheduler_drops": 0,
+      "final_executions": 2827,
+      "fills_inside_offered_window": 2826,
+      "pre_admission_busy": 173,
+      "tail_final_receipts_after_window": 1,
+      "missing_final_receipts": 0,
+      "observed_window_execution_rate": 47.1,
+      "ack_ms": {
+        "samples": 2827,
+        "p50": 16.631,
+        "p95": 44.768,
+        "p99": 58.3,
+        "p99_9": 95.069
+      },
+      "client_fill_ms": {
+        "samples": 2827,
+        "p50": 88.184,
+        "p95": 221.155,
+        "p99": 272.789,
+        "p99_9": 309.949
+      },
+      "scheduled_fill_ms": {
+        "samples": 2827,
+        "p50": 90.977,
+        "p95": 225.487,
+        "p99": 274.709,
+        "p99_9": 311.757
+      },
+      "dispatch_delay_ms": {
+        "samples": 3000,
+        "p50": 2.379,
+        "p95": 8.37,
+        "p99": 9.412,
+        "p99_9": 17.44
+      },
+      "all_accepted_final_receipts_pass": true,
+      "target": 50,
+      "streams": 1,
+      "from_utc": "2027-01-01T08:04:34.173Z",
+      "order_stage_ms": {
+        "ack_to_fill": [
+          2827,
+          65.767,
+          184.187,
+          229.17
+        ],
+        "create_to_match": [
+          2827,
+          58.0,
+          177.0,
+          224.0
+        ],
+        "create_to_callback": [
+          2827,
+          22.0,
+          44.0,
+          63.0
+        ],
+        "callback_queue": [
+          2827,
+          0.0,
+          94.0,
+          132.0
+        ],
+        "newing": [
+          2827,
+          14.0,
+          30.0,
+          42.0
+        ],
+        "newing_begin_to_match": [
+          2827,
+          30.0,
+          60.0,
+          80.0
+        ],
+        "callback_end_to_match": [
+          2827,
+          15.0,
+          32.0,
+          45.0
+        ]
+      },
+      "settlement_commit_widths": {
+        "1": 2827
+      },
+      "measurement_sha256": "80cd4e43420086d259e75a9379b889bfec4c3accba88a3d24379595e6b98b90a"
+    },
+    {
+      "planned_orders": 6000,
+      "sent_orders": 6000,
+      "scheduler_drops": 0,
+      "final_executions": 3188,
+      "fills_inside_offered_window": 3172,
+      "pre_admission_busy": 2812,
+      "tail_final_receipts_after_window": 16,
+      "missing_final_receipts": 0,
+      "observed_window_execution_rate": 52.86666666666667,
+      "ack_ms": {
+        "samples": 3188,
+        "p50": 21.138,
+        "p95": 36.702,
+        "p99": 47.998,
+        "p99_9": 87.07
+      },
+      "client_fill_ms": {
+        "samples": 3188,
+        "p50": 305.413,
+        "p95": 414.09,
+        "p99": 495.581,
+        "p99_9": 520.723
+      },
+      "scheduled_fill_ms": {
+        "samples": 3188,
+        "p50": 308.953,
+        "p95": 416.481,
+        "p99": 498.004,
+        "p99_9": 525.67
+      },
+      "dispatch_delay_ms": {
+        "samples": 6000,
+        "p50": 2.171,
+        "p95": 8.086,
+        "p99": 9.324,
+        "p99_9": 17.492
+      },
+      "all_accepted_final_receipts_pass": true,
+      "target": 100,
+      "streams": 2,
+      "from_utc": "2027-01-01T08:05:59.605Z",
+      "order_stage_ms": {
+        "ack_to_fill": [
+          3188,
+          282.833,
+          385.113,
+          464.381
+        ],
+        "create_to_match": [
+          3188,
+          277.0,
+          376.0,
+          443.0
+        ],
+        "create_to_callback": [
+          3188,
+          24.0,
+          39.0,
+          50.0
+        ],
+        "callback_queue": [
+          3188,
+          0.0,
+          7.0,
+          11.0
+        ],
+        "newing": [
+          3188,
+          16.0,
+          28.0,
+          38.0
+        ],
+        "newing_begin_to_match": [
+          3188,
+          252.0,
+          344.0,
+          407.0
+        ],
+        "callback_end_to_match": [
+          3188,
+          236.0,
+          323.0,
+          382.0
+        ]
+      },
+      "settlement_commit_widths": {
+        "1": 3161,
+        "2": 7,
+        "3": 1,
+        "6": 1,
+        "4": 1
+      },
+      "measurement_sha256": "68d25ba53153d6e3d9d37364984d02033195ea1d99070dc883a0eaa7f1112830"
+    },
+    {
+      "planned_orders": 1800,
+      "sent_orders": 1800,
+      "scheduler_drops": 0,
+      "final_executions": 1791,
+      "fills_inside_offered_window": 1791,
+      "pre_admission_busy": 9,
+      "tail_final_receipts_after_window": 0,
+      "missing_final_receipts": 0,
+      "observed_window_execution_rate": 29.85,
+      "ack_ms": {
+        "samples": 1791,
+        "p50": 5.627,
+        "p95": 14.844,
+        "p99": 42.602,
+        "p99_9": 92.796
+      },
+      "client_fill_ms": {
+        "samples": 1791,
+        "p50": 31.387,
+        "p95": 63.832,
+        "p99": 151.158,
+        "p99_9": 247.319
+      },
+      "scheduled_fill_ms": {
+        "samples": 1791,
+        "p50": 35.897,
+        "p95": 67.132,
+        "p99": 158.473,
+        "p99_9": 253.461
+      },
+      "dispatch_delay_ms": {
+        "samples": 1800,
+        "p50": 3.216,
+        "p95": 9.417,
+        "p99": 10.076,
+        "p99_9": 34.303
+      },
+      "all_accepted_final_receipts_pass": true,
+      "target": 30,
+      "streams": 1,
+      "from_utc": "2027-01-01T08:07:32.439Z",
+      "order_stage_ms": {
+        "ack_to_fill": [
+          1791,
+          25.259,
+          49.586,
+          107.693
+        ],
+        "create_to_match": [
+          1791,
+          13.0,
+          32.0,
+          93.0
+        ],
+        "create_to_callback": [
+          1791,
+          9.0,
+          21.0,
+          46.0
+        ],
+        "callback_queue": [
+          1791,
+          0.0,
+          1.0,
+          7.0
+        ],
+        "newing": [
+          1791,
+          4.0,
+          9.0,
+          29.0
+        ],
+        "newing_begin_to_match": [
+          1791,
+          4.0,
+          10.0,
+          47.0
+        ],
+        "callback_end_to_match": [
+          1791,
+          0.0,
+          1.0,
+          22.0
+        ]
+      },
+      "settlement_commit_widths": {
+        "1": 1789,
+        "2": 1
+      },
+      "measurement_sha256": "16a9460e55c21ffe5ffb748ad5b70da0400f81046a24e5ab188f2fc496acde26"
+    },
+    {
+      "planned_orders": 2400,
+      "sent_orders": 2400,
+      "scheduler_drops": 0,
+      "final_executions": 2250,
+      "fills_inside_offered_window": 2247,
+      "pre_admission_busy": 150,
+      "tail_final_receipts_after_window": 3,
+      "missing_final_receipts": 0,
+      "observed_window_execution_rate": 37.45,
+      "ack_ms": {
+        "samples": 2250,
+        "p50": 7.577,
+        "p95": 44.828,
+        "p99": 65.356,
+        "p99_9": 105.553
+      },
+      "client_fill_ms": {
+        "samples": 2250,
+        "p50": 38.93,
+        "p95": 269.501,
+        "p99": 1046.186,
+        "p99_9": 1361.618
+      },
+      "scheduled_fill_ms": {
+        "samples": 2250,
+        "p50": 43.111,
+        "p95": 270.799,
+        "p99": 1048.742,
+        "p99_9": 1363.661
+      },
+      "dispatch_delay_ms": {
+        "samples": 2400,
+        "p50": 3.108,
+        "p95": 9.232,
+        "p99": 10.072,
+        "p99_9": 10.263
+      },
+      "all_accepted_final_receipts_pass": true,
+      "target": 40,
+      "streams": 1,
+      "from_utc": "2027-01-01T08:08:58.108Z",
+      "order_stage_ms": {
+        "ack_to_fill": [
+          2250,
+          31.244,
+          230.455,
+          993.362
+        ],
+        "create_to_match": [
+          2250,
+          17.0,
+          154.0,
+          281.0
+        ],
+        "create_to_callback": [
+          2250,
+          12.0,
+          55.0,
+          105.0
+        ],
+        "callback_queue": [
+          2250,
+          0.0,
+          33.0,
+          104.0
+        ],
+        "newing": [
+          2250,
+          5.0,
+          32.0,
+          55.0
+        ],
+        "newing_begin_to_match": [
+          2250,
+          5.0,
+          62.0,
+          95.0
+        ],
+        "callback_end_to_match": [
+          2250,
+          0.0,
+          29.0,
+          50.0
+        ]
+      },
+      "settlement_commit_widths": {
+        "1": 2117,
+        "2": 11,
+        "3": 3,
+        "4": 2,
+        "5": 1,
+        "6": 3,
+        "7": 1,
+        "8": 8
+      },
+      "measurement_sha256": "3431427be2af5152aee590bf9757bf8413b822bcffadae9b7aa6e66db064ceb5"
+    }
+  ],
+  "combined_audit": {
+    "matches": 29877,
+    "fees": "2151.38301600",
+    "fee_rows": 59754,
+    "users": 80,
+    "events": 29877,
+    "public": 29877,
+    "busy": 100020,
+    "check": "PASS"
+  },
+  "new_audit": {
+    "matches": 10056,
+    "public": 10056,
+    "fee_rows": 20112,
+    "users": 10,
+    "busy": 3144,
+    "fees": "724.11244800"
+  },
+  "order_partition_018": {
+    "epoch": 2,
+    "sequence_before": 78815,
+    "sequence_after": 118964,
+    "events": {
+      "STATE_UPSERT": 19934,
+      "STATE_BATCH_V1": 99,
+      "STATE_ATOMIC_MATCH_V1": 10056,
+      "STATE_MATCH_SETTLED_V1": 10056,
+      "STATE_REMOVE": 4
+    },
+    "settlement_widths": {
+      "1": 9894,
+      "2": 19,
+      "3": 4,
+      "6": 4,
+      "4": 3,
+      "5": 1,
+      "7": 1,
+      "8": 8
+    },
+    "commits_saved": 122,
+    "match_to_marker_ms_p50_p95_p99": [
+      15,
+      32,
+      198
+    ]
+  },
+  "artifacts_sha256": {
+    "bench.log": "4b95715453df8ae40fea2f72cab5fbc5a1775bd91ef755a5a856be442b011923",
+    "gate.log": "eb21f1f0ceeb1abfa790d9b892fca3094520ac0b067134349369c2b55d876456",
+    "package.log": "32ff6855caf052a3418915be005f0ba243e65bc39bd0d1f5f6a7434209d1e09d",
+    "cold.jsonl": "c383a5676c0c89c5e47f7b3b4265974355cc72a09eb61e218f22aece91bfffd5",
+    "reopened.jsonl": "c383a5676c0c89c5e47f7b3b4265974355cc72a09eb61e218f22aece91bfffd5",
+    "width-final.json": "21ba4061858585761ea852d964bcb78d909866d6c2e0588ac859bf4fa2d170ee",
+    "post.jsonl": "4589d25c484350eb555ee38e42492100076942ea7ee002396aed92816dc9352a",
+    "stages.json": "c67b0dcb3db3565f4e811697647adef2df6c27fad15da75e20044be2669952fb",
+    "rollout.log": "ded945b25b5be06e2e086acd6be672a1b5e9139938ff54fd5abbd871bdbbf036",
+    "thist.json": "c51cfe2c3b0fc89c81fc1aa4f6de6bfda43659f85e8742042fa1b7ac49aab7e7",
+    "post-health.log": "29b553fefcf18e4cdbf272d6f9fb5f40ddae1ba167a008805575e026f294da63",
+    "later.jsonl": "5de4b4a1adf46e7cb37cac176209306122dcdd354a3787f07d8b4fe3a826d6e1",
+    "recheck-runtime.log": "f7ccbb5f1fad273e4efc42cd8a8f1487c564aca20481b26953e83b9ff80f82a4"
+  },
+  "trade_partition_041": {
+    "epoch": 2,
+    "sequence_before": 40165,
+    "sequence_after": 60306,
+    "all_commit_widths": {
+      "1": 20141
+    }
+  },
+  "maintenance": {
+    "date_local": "2027-01-01",
+    "zone": "Asia/Shanghai",
+    "pause": "16:00:32",
+    "gateway_opening": "16:02:17",
+    "services_restored": "16:02:23",
+    "order_generation": 10,
+    "trade_generation": 6,
+    "order_ready": 256,
+    "trade_ready": 256,
+    "physical_runtime": "PASS",
+    "projection_cursors": "PASS",
+    "robot_live_check": "NO_GO",
+    "robot_reason": "STALE_MARKET_DATA"
+  }
+}
