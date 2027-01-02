@@ -19,7 +19,7 @@ docker cp "$temporary:$path/classes" "$out/base/classes"
 docker cp "$temporary:$path/lib" "$out/base/lib"
 
 pkg=com/app/dc/projection
-families=(OrderProjectionService SettledExecutionProjection OrderProjectionSequence
+families=(OrderProjectionService SettledExecutionProjection OrderProjectionSequence ProjectionPollRotation
           OrderProjectionBinaryConsumer TradeProjectionBinaryConsumer
           TradeProjectionService CertifiedTradeFinancialReadModel)
 inputs=()
