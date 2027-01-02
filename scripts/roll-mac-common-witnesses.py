@@ -78,7 +78,35 @@ def require_same_storage_and_process(old, new, path, digest):
         raise RuntimeError('Qualified witness changed original storage, invocation or bytes')
 
 
-def installed_witness_images(root, release, evidence):
+def verify_application_base(root, kind, original, signer, overlay, qualified, state):
+    """A prior witness was built on the then-current voter application.
+    Bind both immutable images to the original build and predecessor Common."""
+    prior = original['Config']['Labels']['dc.common.jar.sha256']
+    pair = overlay['images'][kind]
+    base = pair['base']
+    if (overlay['generation'] != root.name
+            or overlay['status'] != 'BUILT_COMMON_ONLY_NOT_DEPLOYED_BUSINESS_ACCEPTANCE_REQUIRED'
+            or set(overlay['images']) != {'order', 'trade'}
+            or overlay['common_sha256'] != qualified['common_sha256']
+            or overlay['common_revision'] != qualified['common_revision']
+            or overlay['qualification_sha256'] != hashlib.sha256(state.read_bytes()).hexdigest()
+            or Path(overlay['candidate']).resolve() != state.parent.parent
+            or not re.fullmatch(r'[a-f0-9]{64}', prior) or prior != overlay['previous_common_sha256']
+            or not re.fullmatch(r'sha256:[a-f0-9]{64}', base)
+            or not re.fullmatch(r'sha256:[a-f0-9]{64}', pair['image'])
+            or signer['Image'] != pair['image']
+            or signer['Config']['Labels']['dc.demo.common.upgrade.base'] != base):
+        raise ValueError('Prior witness differs from the voter overlay inventory')
+    path = '/srv/dc/dc/' + kind.title() + 'Svr/lib/com.app.common-mac-demo.jar'
+    for image, expected in ((original['Image'], prior), (base, prior), (pair['image'], qualified['common_sha256'])):
+        if (not re.fullmatch(r'sha256:[a-f0-9]{64}', image)
+                or read('docker', 'image', 'inspect', '-f', '{{.Id}}', image) != image
+                or read('docker', 'run', '--rm', '--network', 'none', '--entrypoint',
+                        'sha256sum', image, path).split()[0] != expected):
+            raise ValueError('Prior witness or voter Common bytes changed')
+
+
+def installed_witness_images(root, release, evidence, overlay_file=None):
     """A reviewed application overlay may have changed the voters after the
     last Common rollout. Bind the running signers to that exact rollout."""
     path = evidence.resolve(strict=True)
@@ -98,6 +126,14 @@ def installed_witness_images(root, release, evidence):
             or qualified['common_revision'] != release['common_revision']
             or len(rows) != 2 or {r['service'] for r in rows} != {'order', 'trade'}):
         raise ValueError('Previous witnesses differ from the active qualified release')
+    if not overlay_file and record.get('overlay_file'):
+        overlay_file = Path(record['overlay_file'])
+    overlay = None
+    if overlay_file:
+        raw = overlay_file.resolve(strict=True).read_bytes()
+        if record.get('overlay_sha256') and record['overlay_sha256'] != hashlib.sha256(raw).hexdigest():
+            raise ValueError('Previous build inventory changed')
+        overlay = json.loads(raw)
     result = {}
     for row in rows:
         kind = row['service']
@@ -109,11 +145,14 @@ def installed_witness_images(root, release, evidence):
         original = json.loads((path.parent / (kind + '-original-private.json')).read_text())
         if (signer['Id'] != row['replacement_id'] or original['Id'] != row['original_id']
                 or original['Name'] != '/' + root.name + '-' + kind + '-witness'
-                or labels['dc.demo.common.upgrade.base'] != original['Image']
                 or labels['dc.common.jar.sha256'] != qualified['common_sha256']
                 or labels['dc.common.revision'] != qualified['common_revision']
                 or labels['dc.common.qualification.sha256'] != hashlib.sha256(state.read_bytes()).hexdigest()):
             raise ValueError('Installed signer differs from its original rollout evidence')
+        if labels['dc.demo.common.upgrade.base'] != original['Image']:
+            if overlay is None:
+                raise ValueError('Prior voter build inventory required for a different witness base')
+            verify_application_base(root, kind, original, signer, overlay, qualified, state)
         result[kind] = (signer['Id'], signer['Image'])
     return result
 
@@ -128,6 +167,8 @@ def main():
                               help='Completed witness rollout for the active release before voter application overlays')
     prior_source.add_argument('--previous-images', type=Path,
                         help='Fully qualified Common-only overlay inventory currently in use')
+    parser.add_argument('--installed-overlay', type=Path,
+                        help='Original Common image inventory for witnesses built on a different voter base')
     parser.add_argument('--resume', type=Path,
                         help='Observe an existing replacement and continue the untouched witness')
     args = parser.parse_args()
@@ -180,7 +221,10 @@ def main():
             json.dump(record, file, indent=2)
     else:
         fresh['require_witness_runtime_storage'](root, previous_sha)
-    installed = installed_witness_images(root, release, args.installed_witnesses) if args.installed_witnesses else {}
+    if args.installed_overlay and not args.installed_witnesses:
+        raise ValueError('Installed witness evidence is required with a prior overlay')
+    installed = installed_witness_images(root, release, args.installed_witnesses,
+                                         args.installed_overlay) if args.installed_witnesses else {}
     expected_witnesses = {kind: digest if record and any(
         row['service'] == kind and row.get('replacement_id') for row in record['participants'])
         else previous_sha for kind in fresh['SERVICES']}
@@ -236,7 +280,9 @@ def main():
     os.umask(0o077)
     if record is None:
         output = Path(tempfile.mkdtemp(prefix='qualified-common-witnesses-', dir=root))
-        record = dict(status='NO_GO', common_sha256=digest, qualification=str(state_file), participants=[])
+        record = dict(status='NO_GO', common_sha256=digest, qualification=str(state_file), participants=[],
+                      overlay_file=str(args.images.resolve(strict=True)),
+                      overlay_sha256=hashlib.sha256(args.images.read_bytes()).hexdigest())
 
     def save():
         temporary = output / 'evidence.pending'

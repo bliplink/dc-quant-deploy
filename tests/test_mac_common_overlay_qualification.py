@@ -57,6 +57,38 @@ class OverlayQualificationTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify(root, release, evidence)
 
+    def test_witness_built_on_voter_requires_exact_original_build_and_all_three_images(self):
+        verify = runpy.run_path(str(SCRIPTS[1][0]))['verify_application_base']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = root / 'qualification/state.json'
+            state.parent.mkdir()
+            state.write_text('{}')
+            old, new = '1' * 64, '2' * 64
+            original, base, replacement = ['sha256:' + c * 64 for c in 'abc']
+            before = dict(Image=original, Config=dict(Labels={'dc.common.jar.sha256': old}))
+            after = dict(Image=replacement, Config=dict(Labels={'dc.demo.common.upgrade.base': base}))
+            qualified = dict(common_sha256=new, common_revision='d'*40)
+            manifest = dict(**qualified, generation=root.name, candidate=str(root), previous_common_sha256=old,
+                            qualification_sha256=hashlib.sha256(state.read_bytes()).hexdigest(),
+                            status='BUILT_COMMON_ONLY_NOT_DEPLOYED_BUSINESS_ACCEPTANCE_REQUIRED',
+                            images=dict(order=dict(base=base, image=replacement), trade={}))
+            hashes = {original:old, base:old, replacement:new}
+            def read(*cmd):
+                return cmd[-1] if cmd[1]=='image' else hashes[cmd[-2]]
+            with patch.dict(verify.__globals__, read=read):
+                verify(root, 'order', before, after, manifest, qualified, state)
+                for img in hashes.copy():
+                    with patch.dict(hashes,{img:'x'*64}), self.assertRaises(ValueError):
+                        verify(root, 'order', before, after, manifest, qualified, state)
+                for key in ('generation','status','common_revision','common_sha256','qualification_sha256',
+                            'candidate','previous_common_sha256'):
+                    with patch.dict(manifest,{key:'other'}), self.assertRaises(ValueError):
+                        verify(root, 'order', before, after, manifest, qualified, state)
+                for key in ('base','image'):
+                    with patch.dict(manifest['images']['order'],{key:original}), self.assertRaises(ValueError):
+                        verify(root, 'order', before, after, manifest, qualified, state)
+
     def test_docker_reordering_preserves_complete_mount_and_environment_checks(self):
         verify = runpy.run_path(str(SCRIPTS[1][0]))['require_same_storage_and_process']
         original = dict(Id='old', HostConfig=dict(Binds=['a:/a:ro', 'b:/b:ro'],
